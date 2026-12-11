@@ -12,7 +12,7 @@
 2. **轻轻碰一下桌面或人手，要么像铁块一样硬顶，要么还没碰到就自己“发软”** —— 本质是 1 kHz 外力观测器
    $$\tau_{\text{ext}} = \frac{\tau_{\text{JTS}} - o}{s} - \tau_g(q)$$
    里的模型残差达到了 3–6 N·m，直接淹没了真实接触外力；
-3. **推肘部做零空间避碰时，末端跟着明显偏移** —— 本质是辨识出的惯量参数出现**非物理负质量/负对角惯量**，导致复合刚体算法（CRBA）算出的质量矩阵 $M(q)$ 丧失正定性，控制器不得不退化回纯运动学伪逆投影，丢失了惯性解耦能力。
+3. **推肘部做零空间避碰时，末端跟着明显偏移** —— 本质是辨识出的惯量参数出现**非物理负质量/负对角惯量**，导致复合刚体算法（CRBA）[1] 算出的质量矩阵 $M(q)$ 丧失正定性，控制器不得不退化回纯运动学伪逆投影，丢失了操作空间惯性解耦能力 [8]。
 
 换句话说：**高精度、物理自洽的动力学模型，是冗余臂高质量笛卡尔阻抗的地基。**
 
@@ -20,9 +20,9 @@
 
 ## 二、三段式激励轨迹设计：为什么一条傅里叶轨迹不够？
 
-传统动力学辨识常把所有参数塞进一条 5 谐波傅里叶轨迹里一把最小二乘拟合，工程上很容易踩三个坑：
+传统动力学辨识常把所有参数塞进一条有限项傅里叶激励轨迹 [3] 里一把最小二乘拟合，工程上很容易踩三个坑：
 - **参数共线串扰**：动态段里低速摩擦、重力与惯量耦合在一起，经常拟合出极大的虚假粘性摩擦或负质量；
-- **低速 Stribeck 区间欠激励**：谐波减速器在极低速（`0.01–0.15 rad/s`）起步段有明显的 Stribeck 负斜率摩擦特性，高速正弦过零一闪而过根本抓不住；
+- **低速 Stribeck 区间欠激励**：谐波减速器在极低速（`0.01–0.15 rad/s`）起步段有明显的 Stribeck 负斜率摩擦特性 [4]，高速正弦过零一闪而过根本抓不住；
 - **安全与激励矛盾**：盲目追求大条件数容易撞软限位、撞立柱或超关节加减速上限。
 
 更稳妥且高信噪比的工程做法，是把激励拆成**职责正交的三段连续 200 Hz 轨迹**（均可直接喂给 1 kHz 在线 Ruckig / CSP 位置环采集）：
@@ -47,12 +47,12 @@
 
 ### 3.1 刚体动力学线性回归形式
 
-对 7 轴串联机械臂，逆动力学对每个连杆 $i$ 的 10 维惯性参数向量
+对 7 轴串联机械臂，逆动力学（RNEA）[1] 对每个连杆 $i$ 的 10 维惯性参数向量（最小基参数结构见 [2]）
 $$\pi_i = \begin{bmatrix} m_i,\; m_i c_{ix},\; m_i c_{iy},\; m_i c_{iz},\; I_{xx,i},\; I_{xy,i},\; I_{xz,i},\; I_{yy,i},\; I_{yz,i},\; I_{zz,i} \end{bmatrix}^T$$
 是严格线性的：
 $$\tau = Y(q, \dot{q}, \ddot{q})\,\pi + \tau_{\text{fric}}(\dot{q})$$
 
-其中 Stribeck + 粘性摩擦模型写为：
+其中 Stribeck + 粘性摩擦模型 [4] 写为：
 $$\tau_{\text{fric},j}(\dot{q}_j) = \tanh\!\left(\frac{\dot{q}_j}{v_{\varepsilon}}\right)\left[ f_{c,j} + (f_{s,j} - f_{c,j}) \exp\!\left(-\left|\frac{\dot{q}_j}{v_{s,j}}\right|^{\delta}\right) \right] + f_{v,j}\,\dot{q}_j$$
 
 ### 3.2 为什么无约束最小二乘经常毁掉零空间控制？
@@ -63,7 +63,7 @@ $$\tau_{\text{fric},j}(\dot{q}_j) = \tanh\!\left(\frac{\dot{q}_j}{v_{\varepsilon
 
 ### 3.3 伪惯量矩阵 Cholesky 参数化（天然保证 $M(q) \succ 0$）
 
-根据 Traversaro / Wensing 的物理一致性刚体参数化理论，一个连杆惯性参数 $\pi_i$ 物理完全一致（质量正、惯量张量正定、满足质量分布非负与三角不等式），**当且仅当**其 $4 \times 4$ 伪惯量矩阵正定：
+根据 Traversaro 等 [5] 与 Wensing 等 [6] 提出的物理一致性刚体参数化理论，一个连杆惯性参数 $\pi_i$ 物理完全一致（质量正、惯量张量正定、满足质量分布非负与三角不等式），**当且仅当**其 $4 \times 4$ 伪惯量矩阵正定：
 $$J_i(\pi_i) = \begin{bmatrix} \Sigma_i & h_i \\ h_i^T & m_i \end{bmatrix} \succ 0, \qquad \Sigma_i = \frac{1}{2}\operatorname{tr}(I_i) E_3 - I_i, \qquad h_i = m_i c_i$$
 
 因此，只要令每个连杆的伪惯量矩阵用下三角 Cholesky 因子参数化：
@@ -85,18 +85,18 @@ $$\tau_{\text{cmd}} = \tau_g(q) + \tau_{\text{ee}} + \tau_{\text{null}} + \tau_{
 
 ### 4.1 末端 6D 阻抗（带速度前馈阻尼与碰撞软化）
 
-令位置误差 $e_p = p_d - p$，姿态旋转矢量误差 $e_r = \operatorname{Log}(R_d R^T)$，合并为 6D 位姿误差 $e_x = [e_p^T,\; e_r^T]^T$。当机械臂执行连续往复运动（期望末端速度 $\dot{x}_d \ne 0$）时，若阻尼项只写 $-D_x J\dot{q}$，会产生严重的稳态速度拖滞；加入速度前馈后写为：
+基于经典阻抗控制理论 [7] 与冗余力矩控制臂的柔顺框架 [10]，令位置误差 $e_p = p_d - p$，姿态旋转矢量误差 $e_r = \operatorname{Log}(R_d R^T)$，合并为 6D 位姿误差 $e_x = [e_p^T,\; e_r^T]^T$。当机械臂执行连续往复运动（期望末端速度 $\dot{x}_d \ne 0$）时，若阻尼项只写 $-D_x J\dot{q}$，会产生严重的稳态速度拖滞；加入速度前馈后写为：
 
 $$F_{\text{ee}} = \alpha_{\text{coll}}\,K_x\,e_x + D_x\big(\alpha_{\text{coll}}\,\dot{x}_d - J\dot{q}\big), \qquad \tau_{\text{ee}} = J^T F_{\text{ee}}$$
 
-其中 $\alpha_{\text{coll}} \in [\alpha_{\min}, 1]$ 为**在线碰撞软化因子**：
+其中 $\alpha_{\text{coll}} \in [\alpha_{\min}, 1]$ 为基于关节力矩外力观测 [9] 的**在线碰撞软化因子**：
 - 监测经滤波的关节外力矩（扣除了已知载荷托举力矩后的净外力矩）$\|\tau_{\text{ext,net}}\|_\infty$；
 - 超过软化阈值时，按快衰减时间常数（如 `15–20 ms`）将 $\alpha_{\text{coll}}$ 平滑拉低至 `0.15–0.25`，末端立即柔顺退让而不硬顶；
 - 外力撤除低于滞回恢复阈值后，按慢恢复时间常数（如 `250–350 ms`）平滑复原至 `1.0`，避免碰撞回弹抖动。
 
 ### 4.2 动态一致零空间投影（推肘部，末端纹丝不动）
 
-对 7 轴冗余臂，末端 6 自由度之外多出 1 维臂角冗余自由度。采用 Khatib 动态一致广义逆：
+对 7 轴冗余臂，末端 6 自由度之外多出 1 维臂角冗余自由度。采用 Khatib 操作空间动态一致广义逆 [8]：
 
 $$\Lambda(q) = \big(J M^{-1} J^T + \lambda I_6\big)^{-1}, \qquad \bar{J} = M^{-1} J^T \Lambda$$
 $$N_{\text{dyn}}^T = I_7 - J^T \bar{J}^T$$
@@ -125,7 +125,7 @@ $$w_{\text{payload}} = \begin{bmatrix} F_{\text{hold}} \\ (R\,r_{\text{com}}) \t
 
 双臂夹持同一个刚性料箱做柔顺搬运时，有一个极易踩中的坑：如果左右臂各自独立对人手推箱子的外力做软化，两只手会产生方向/幅度不一致的偏移，把左右夹持间距撑开，几百毫秒内就会**掉箱**。
 
-解决办法是增加一个极轻量的 **1 kHz 双臂协同导纳外环**（见 [dual_arm_cooperative_admittance.hpp](cartesian_impedance/cpp/include/redundant_impedance/dual_arm_cooperative_admittance.hpp)）：
+解决办法是借鉴双臂对象级协同阻抗/导纳思想 [11, 12]，增加一个极轻量的 **1 kHz 双臂协同导纳外环**（见 [dual_arm_cooperative_admittance.hpp](cartesian_impedance/cpp/include/redundant_impedance/dual_arm_cooperative_admittance.hpp)）：
 1. 用 6D 雅可比最小二乘将左右臂净外力矩解耦为 6D 广义力（同时解出 $F_x, F_y, F_z$ 和腕部力矩 $M_x, M_y, M_z$，避免长力臂力矩串扰进平移力估计），求和得到作用在料箱上的总外力 $F_{\text{crate}}$；
 2. 经死区过滤后驱动一个共享 3D 虚拟质量-阻尼-弹簧系统：
    $$M_v \ddot{\Delta p}_{\text{coop}} + D_v \dot{\Delta p}_{\text{coop}} + K_v \Delta p_{\text{coop}} = F_{\text{crate}}$$
@@ -150,3 +150,20 @@ $$w_{\text{payload}} = \begin{bmatrix} F_{\text{hold}} \\ (R\,r_{\text{com}}) \t
 - **C++17 & Python 笛卡尔阻抗单测**：覆盖动态一致零空间加速度正交性（$\|J M^{-1} \tau_{\text{null}}\| < 10^{-6}$）、速度前馈无拖滞跟踪、腕部力臂前馈不误触发软化、碰撞软化滞回及双臂共享 3D 协同导纳收敛性。
 
 > **结语**：具身智能的落地不是用大模型或端到端黑盒去取代底层的物理与控制，而是让**精准的动力学辨识**、**1 kHz 确定性阻抗与安全层**稳稳托住底层物理交互，再把上层自由留给接触技能学习与语义调度。欢迎基于本仓库的代码进行二次实验与交流。
+
+---
+
+## 六、参考文献（References）
+
+1. R. Featherstone, *Rigid Body Dynamics Algorithms*, Springer US, 2008.
+2. M. Gautier and W. Khalil, "Direct calculation of minimum set of inertial parameters of serial robots," *IEEE Transactions on Robotics and Automation*, vol. 6, no. 3, pp. 368–373, 1990.
+3. J. Swevers, C. Ganseman, D. B. Tükel, J. De Schutter, and H. Van Brussel, "Optimal robot excitation and identification," *IEEE Transactions on Robotics and Automation*, vol. 13, no. 5, pp. 730–740, 1997.
+4. B. Armstrong-Hélouvry, P. Dupont, and C. Canudas de Wit, "A survey of models, analysis tools and compensation methods for the control of machines with friction," *Automatica*, vol. 30, no. 7, pp. 1083–1138, 1994.
+5. S. Traversaro, S. Brossette, A. Escande, and F. Nori, "Identification of fully physical consistent inertial parameters using optimization on manifolds," in *Proc. IEEE/RSJ Int. Conf. on Intelligent Robots and Systems (IROS)*, 2016, pp. 5446–5453.
+6. P. M. Wensing, S. Kim, and J.-J. E. Slotine, "Linear matrix inequalities for physically consistent inertial parameter identification: A statistical perspective on the mass distribution," *IEEE Robotics and Automation Letters (RA-L)*, vol. 3, no. 1, pp. 60–67, 2018.
+7. N. Hogan, "Impedance control: An approach to manipulation: Part I–III," *ASME Journal of Dynamic Systems, Measurement, and Control*, vol. 107, no. 1, pp. 1–24, 1985.
+8. O. Khatib, "A unified approach for motion and force control of robot manipulators: The operational space formulation," *IEEE Journal on Robotics and Automation*, vol. 3, no. 1, pp. 43–53, 1987.
+9. A. De Luca, A. Albu-Schäffer, S. Haddadin, and G. Hirzinger, "Collision detection and safe reaction with the DLR-III lightweight manipulator arm," in *Proc. IEEE/RSJ Int. Conf. on Intelligent Robots and Systems (IROS)*, 2006, pp. 1623–1630.
+10. A. Albu-Schäffer, C. Ott, and G. Hirzinger, "A unified passivity-based control framework for position, torque and impedance control of flexible joint robots," *The International Journal of Robotics Research (IJRR)*, vol. 26, no. 1, pp. 23–39, 2007.
+11. F. Caccavale, P. Chiacchio, A. Marino, and L. Villani, "Six-DOF impedance control of dual-arm cooperative manipulators," *IEEE/ASME Transactions on Mechatronics*, vol. 13, no. 5, pp. 576–586, 2008.
+12. C. Ott, R. Mukherjee, and Y. Nakamura, "A hybrid system framework for unified impedance and admittance control," *Journal of Intelligent & Robotic Systems*, vol. 78, no. 3–4, pp. 359–375, 2015.

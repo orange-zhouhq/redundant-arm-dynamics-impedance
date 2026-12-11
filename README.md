@@ -2,42 +2,56 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-面向**通用 7 轴冗余机械臂**的动力学辨识激励设计、物理一致性参数辨识（$M(q) \succ 0$）与动态一致零空间笛卡尔阻抗控制开源参考实现及技术文章。
+**English** | [简体中文](README_ZH.md)
 
-> **开源脱敏声明**：本仓库仅包含通用机器人动力学与控制算法、合成模型验证及通用 7 轴示例激励轨迹，**不包含任何特定商业机器人本体的 URDF、CAD 网格、私有软限位、实机标定参数或专有中间件接口**。适配具体机型时，只需替换 `trajectories/config_generic_7dof.json` 中的关节软限位与自定义几何碰撞回调即可。
+An open-source, hardware-agnostic reference implementation and technical guide covering **3-stage dynamics identification** (guaranteeing physically consistent $M(q) \succ 0$), **200 Hz excitation trajectory generation**, and **dynamically consistent Cartesian impedance & dual-arm cooperative admittance control** for 7-DOF redundant manipulators (C++17 & Python).
+
+> **Sanitization & Open-Source Notice**: This repository contains only generic robotics algorithms, synthetic benchmarks, and generic 7-DOF example trajectories. It contains **no** proprietary URDFs, CAD meshes, vendor-specific joint limits, real-robot calibration files, or private middleware interfaces. To adapt the trajectory generator to a specific robot, edit `trajectories/config_generic_7dof.json` and pass an optional geometric collision checker callback.
 
 ---
 
-## 核心内容导览
+## Repository Overview
 
-| 模块 | 路径 | 说明 |
+| Module | Files | Description |
 | :--- | :--- | :--- |
-| **技术文章初稿** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | 完整工程文章：从三段式辨识激励设计、JTS/电流观测解耦、物理正定惯量拟合，到动态一致零空间笛卡尔阻抗与双臂协同导纳 |
-| **三段式激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器及预生成示例：`static_grid_200Hz.csv`（32 点静态重力网格）、`stribeck_200Hz.csv`（逐轴三档速 Stribeck 扫速）、`fourier_ident_200Hz.csv`（5 谐波动态傅里叶，2.5–3.5 rad/s²） |
-| **动力学辨识求解器** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 通用 7 轴 RNEA/CRBA 动力学引擎 + 三阶段联合辨识（静态重力 & JTS `(s, o)` 标定 → Stribeck 非线性摩擦 → 伪惯量 Cholesky 物理正定 $M(q) \succ 0$ 约束优化） |
-| **笛卡尔阻抗 & 双臂协同导纳** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | 零堆内存 1 kHz 级 **C++17 (Eigen3)** 核心实现 + 同步 **Python/NumPy** 参考实现：动态一致零空间投影、速度前馈阻尼、载荷重力与腕部力臂前馈、基于外力矩的碰撞软化 $\alpha_{\text{coll}}$、双臂共享虚拟负载 3D 协同导纳 |
+| **Technical Article Draft** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | In-depth Chinese technical article covering 3-stage excitation design, JTS vs. motor-current static calibration, physically consistent $M(q) \succ 0$ identification, dynamically consistent null-space Cartesian impedance, and dual-arm cooperative admittance (with full references `[1]–[12]`) |
+| **3-Stage Excitation Trajectories** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | Generic 7-DOF 200 Hz generator and pre-generated datasets: 32-pose quintic static gravity grid (`static_grid_200Hz.csv`), axis-wise 3-speed Stribeck friction sweeps (`stribeck_200Hz.csv`), and 5-harmonic dynamic Fourier excitation (`fourier_ident_200Hz.csv`, `2.5–3.5 rad/s²`) |
+| **Dynamics Identification Solver** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy Featherstone RNEA/CRBA engine + exact $7 \times 70$ linear inertial regressor + 3-stage solver: JTS `(s, o)` & static gravity calibration → globally optimal 1D-grid NNLS Stribeck friction → $4 \times 4$ pseudo-inertia Cholesky parameterization ($J_i = L_i L_i^T \succ 0$) via analytical-gradient L-BFGS |
+| **Cartesian Impedance & Dual-Arm Admittance** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | Zero-heap 1 kHz **C++17 (Eigen3)** implementation + synchronized **Python/NumPy** reference: Khatib dynamically consistent null-space projection, velocity feedforward damping, payload gravity + 3D wrist lever-arm feedforward, JTS-based collision softening $\alpha_{\text{coll}}$, and shared virtual-object 3D dual-arm cooperative admittance |
 
 ---
 
-## 整体分层架构
+## System Architecture
 
 ```mermaid
 flowchart TD
-    A["三段式激励轨迹 (200 Hz)<br/>① 静态重力网格  ② Stribeck 扫速  ③ 5谐波傅里叶"] --> B["物理一致性动力学辨识<br/>重力 g(q) + JTS (s,o) + Stribeck 摩擦 + 正定惯量 M(q)≻0"]
-    B --> C["1 kHz 外力观测器<br/>τ_ext = (τ_JTS - o)/s - g(q)"]
-    B --> D["动态一致零空间投影<br/>N_dyn^T = I - J^T (J M^-1 J^T)^-1 J M^-1"]
-    C --> E["笛卡尔阻抗控制 (C++17 / Python)<br/>末端刚度阻尼 + 速度前馈 + 碰撞软化 α_coll + 载荷力臂前馈"]
+    A["3-Stage Excitation Trajectories (200 Hz)<br/>1) Static Gravity Grid  2) Stribeck Sweeps  3) 5-Harmonic Fourier"] --> B["Physically Consistent Identification<br/>Gravity g(q) + JTS (s,o) + Stribeck Friction + SPD Inertia M(q) > 0"]
+    B --> C["1 kHz External Torque Observer<br/>tau_ext = (tau_JTS - o)/s - g(q)"]
+    B --> D["Dynamically Consistent Null-Space<br/>N_dyn^T = I - J^T (J M^-1 J^T)^-1 J M^-1"]
+    C --> E["Cartesian Impedance (C++17 / Python)<br/>6D Stiffness/Damping + Vel FF + Collision Softening + Payload Moment FF"]
     D --> E
-    C --> F["双臂协同导纳外环<br/>共享虚拟负载 Δp_coop, Δv_coop + 6D 雅可比力解耦"]
+    C --> F["Dual-Arm Cooperative Admittance<br/>Shared Virtual Object (dp_coop, dv_coop) + 6D Jacobian Wrench Decoupling"]
     F --> E
-    E --> G["关节力矩指令 τ_cmd (CST)"]
+    E --> G["Joint Torque Command tau_cmd (CST)"]
 ```
 
 ---
 
-## 快速上手
+## Synthetic Benchmark Highlights
 
-### 1. 生成与审计 200 Hz 三段式激励轨迹
+On a synthetic 7-DOF benchmark with ~15% inertial perturbation from CAD, JTS gain/offset miscalibration, nonlinear Stribeck friction, and `0.18 N·m` Gaussian torque noise (`identification/demo_synthetic_identification.py`):
+
+| Method | Held-Out Fourier Validation RMS (N·m) | Min Eigenvalue $\lambda_{\min}(M(q))$ over 100 Poses | Global $M(q) \succ 0$ |
+| :--- | :---: | :---: | :---: |
+| CAD Prior Only (Unidentified) | `1.4036` | `+0.002803` | Yes (large torque error) |
+| Unconstrained OLS | `0.0542` | **`-0.010544`** | **No (CRBA fails SPD)** |
+| **3-Stage + Pseudo-Inertia Cholesky SPD** | **`0.0512`** | **`+0.001570`** | **Yes (100% physical)** |
+
+---
+
+## Quick Start
+
+### 1. Generate & Audit 200 Hz Excitation Trajectories
 
 ```bash
 python3 trajectories/generate_7dof_excitation.py \
@@ -45,27 +59,44 @@ python3 trajectories/generate_7dof_excitation.py \
   --out-dir trajectories/generated_200Hz
 ```
 
-### 2. 运行合成数据端到端动力学辨识验证
+### 2. Run End-to-End Synthetic Dynamics Identification Benchmark
 
 ```bash
 python3 identification/demo_synthetic_identification.py
 ```
 
-脚本会在通用 7 轴模型上注入 JTS 增益/零偏、Stribeck 摩擦与测量噪声，依次完成三阶段辨识，并对比**无约束最小二乘**与**物理正定约束（$M(q) \succ 0$）**在独立验证集上的力矩 RMS 与 $M(q)$ 最小特征值。
+### 3. Build & Test the C++17 Cartesian Impedance Library
 
-### 3. 编译并运行 C++17 笛卡尔阻抗单元测试
+Requires `CMake >= 3.16`, a C++17 compiler, and `Eigen3 >= 3.3`:
 
 ```bash
 cmake -S cartesian_impedance/cpp -B cartesian_impedance/cpp/build
-cmake --build cartesian_impedance/cpp/build -j4
+cmake --build cartesian_impedance/cpp/build
 ctest --test-dir cartesian_impedance/cpp/build --output-on-failure
 ```
 
-### 4. 运行全套 Python 自动化测试
+### 4. Run Full Python Verification Suite
 
 ```bash
 python3 tests/test_all.py
 ```
+
+---
+
+## References
+
+1. R. Featherstone, *Rigid Body Dynamics Algorithms*, Springer US, 2008.
+2. M. Gautier and W. Khalil, "Direct calculation of minimum set of inertial parameters of serial robots," *IEEE Transactions on Robotics and Automation*, vol. 6, no. 3, pp. 368–373, 1990.
+3. J. Swevers, C. Ganseman, D. B. Tükel, J. De Schutter, and H. Van Brussel, "Optimal robot excitation and identification," *IEEE Transactions on Robotics and Automation*, vol. 13, no. 5, pp. 730–740, 1997.
+4. B. Armstrong-Hélouvry, P. Dupont, and C. Canudas de Wit, "A survey of models, analysis tools and compensation methods for the control of machines with friction," *Automatica*, vol. 30, no. 7, pp. 1083–1138, 1994.
+5. S. Traversaro, S. Brossette, A. Escande, and F. Nori, "Identification of fully physical consistent inertial parameters using optimization on manifolds," in *Proc. IEEE/RSJ Int. Conf. on Intelligent Robots and Systems (IROS)*, 2016, pp. 5446–5453.
+6. P. M. Wensing, S. Kim, and J.-J. E. Slotine, "Linear matrix inequalities for physically consistent inertial parameter identification: A statistical perspective on the mass distribution," *IEEE Robotics and Automation Letters (RA-L)*, vol. 3, no. 1, pp. 60–67, 2018.
+7. N. Hogan, "Impedance control: An approach to manipulation: Part I–III," *ASME Journal of Dynamic Systems, Measurement, and Control*, vol. 107, no. 1, pp. 1–24, 1985.
+8. O. Khatib, "A unified approach for motion and force control of robot manipulators: The operational space formulation," *IEEE Journal on Robotics and Automation*, vol. 3, no. 1, pp. 43–53, 1987.
+9. A. De Luca, A. Albu-Schäffer, S. Haddadin, and G. Hirzinger, "Collision detection and safe reaction with the DLR-III lightweight manipulator arm," in *Proc. IEEE/RSJ Int. Conf. on Intelligent Robots and Systems (IROS)*, 2006, pp. 1623–1630.
+10. A. Albu-Schäffer, C. Ott, and G. Hirzinger, "A unified passivity-based control framework for position, torque and impedance control of flexible joint robots," *The International Journal of Robotics Research (IJRR)*, vol. 26, no. 1, pp. 23–39, 2007.
+11. F. Caccavale, P. Chiacchio, A. Marino, and L. Villani, "Six-DOF impedance control of dual-arm cooperative manipulators," *IEEE/ASME Transactions on Mechatronics*, vol. 13, no. 5, pp. 576–586, 2008.
+12. C. Ott, R. Mukherjee, and Y. Nakamura, "A hybrid system framework for unified impedance and admittance control," *Journal of Intelligent & Robotic Systems*, vol. 78, no. 3–4, pp. 359–375, 2015.
 
 ---
 
