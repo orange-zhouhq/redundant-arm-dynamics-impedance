@@ -4,7 +4,7 @@
 
 [English](README.md) | **简体中文**
 
-面向**通用 7 轴冗余机械臂**的开源算法仓库与工程技术文章，系统涵盖：**三段式 200 Hz 激励轨迹设计**、**物理正定约束（$M(q) \succ 0$）动力学联合辨识**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现）。
+面向**通用 7 轴冗余机械臂**的开源算法仓库与工程技术文章，系统涵盖：**三段式 200 Hz 激励轨迹设计**、**物理正定约束（`M(q) > 0`）动力学联合辨识**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现）。
 
 > **开源脱敏声明**：本仓库仅包含通用机器人动力学与控制算法、合成模型验证及通用 7 轴示例激励轨迹，**不包含任何特定商业机器人本体的 URDF、CAD 网格、私有软限位、实机标定参数或专有中间件接口**。适配具体机型时，只需替换 `trajectories/config_generic_7dof.json` 中的关节软限位并注入自定义碰撞校验回调即可。
 
@@ -16,8 +16,8 @@
 | :--- | :--- | :--- |
 | **技术文章初稿** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | 完整工程文章：从三段式辨识激励设计、JTS/电流静态标定取舍、伪惯量 Cholesky 正定约束辨识，到动态一致零空间笛卡尔阻抗与双臂协同导纳（含完整学术文献索引 `[1]–[12]`） |
 | **三段式激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器及预生成文件：`static_grid_200Hz.csv`（32 点五次静态重力网格）、`stribeck_200Hz.csv`（逐轴三档速 Stribeck 扫速）、`fourier_ident_200Hz.csv`（5 谐波动态傅里叶，`2.5–3.5 rad/s²`） |
-| **动力学辨识求解器** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy Featherstone RNEA/CRBA 动力学引擎 + 精确 $7 \times 70$ 惯性回归矩阵 + 三阶段求解器：JTS `(s, o)` 与静态重力标定 → 1D 网格精确 NNLS Stribeck 摩擦拟合 → 解析梯度 L-BFGS $4 \times 4$ 伪惯量 Cholesky 正定优化（$J_i = L_i L_i^T \succ 0$） |
-| **笛卡尔阻抗与双臂协同导纳** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | 零堆内存 1 kHz 级 **C++17 (Eigen3)** 核心实现 + 同步 **Python/NumPy** 参考实现：Khatib 动态一致零空间投影、速度前馈阻尼、载荷重力与 3D 腕部力臂前馈、基于外力矩的碰撞软化 $\alpha_{\text{coll}}$、共享虚拟负载 3D 双臂协同导纳 |
+| **动力学辨识求解器** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy Featherstone RNEA/CRBA 动力学引擎 + 精确 7×70 惯性回归矩阵 + 三阶段求解器：JTS `(s, o)` 与静态重力标定 → 1D 网格精确 NNLS Stribeck 摩擦拟合 → 解析梯度 L-BFGS 4×4 伪惯量 Cholesky 正定优化（`J_i = L_i L_i^T > 0`） |
+| **笛卡尔阻抗与双臂协同导纳** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | 零堆内存 1 kHz 级 **C++17 (Eigen3)** 核心实现 + 同步 **Python/NumPy** 参考实现：Khatib 动态一致零空间投影、速度前馈阻尼、载荷重力与 3D 腕部力臂前馈、基于外力矩的碰撞软化（`alpha_coll`）、共享虚拟负载 3D 双臂协同导纳 |
 
 ---
 
@@ -25,14 +25,14 @@
 
 ```mermaid
 flowchart TD
-    A["三段式激励轨迹 (200 Hz)<br/>① 静态重力网格  ② Stribeck 扫速  ③ 5谐波傅里叶"] --> B["物理一致性动力学辨识<br/>重力 g(q) + JTS (s,o) + Stribeck 摩擦 + 正定惯量 M(q)≻0"]
-    B --> C["1 kHz 外力观测器<br/>τ_ext = (τ_JTS - o)/s - g(q)"]
+    A["三段式激励轨迹 (200 Hz)<br/>① 静态重力网格  ② Stribeck 扫速  ③ 5谐波傅里叶"] --> B["物理一致性动力学辨识<br/>重力 g(q) + JTS (s,o) + Stribeck 摩擦 + 正定惯量 M(q) > 0"]
+    B --> C["1 kHz 外力观测器<br/>tau_ext = (tau_JTS - o)/s - g(q)"]
     B --> D["动态一致零空间投影<br/>N_dyn^T = I - J^T (J M^-1 J^T)^-1 J M^-1"]
-    C --> E["笛卡尔阻抗控制 (C++17 / Python)<br/>6D 刚度阻尼 + 速度前馈 + 碰撞软化 α_coll + 载荷力臂前馈"]
+    C --> E["笛卡尔阻抗控制 (C++17 / Python)<br/>6D 刚度阻尼 + 速度前馈 + 碰撞软化 alpha_coll + 载荷力臂前馈"]
     D --> E
-    C --> F["双臂协同导纳外环<br/>共享虚拟负载 Δp_coop, Δv_coop + 6D 雅可比力解耦"]
+    C --> F["双臂协同导纳外环<br/>共享虚拟负载 dp_coop, dv_coop + 6D 雅可比力解耦"]
     F --> E
-    E --> G["关节力矩指令 τ_cmd (CST)"]
+    E --> G["关节力矩指令 tau_cmd (CST)"]
 ```
 
 ---
@@ -41,7 +41,7 @@ flowchart TD
 
 在通用 7 轴模型上注入约 15% 惯性偏差、JTS 增益/零偏、Stribeck 非线性摩擦与 `0.18 N·m` 测量噪声，运行 `identification/demo_synthetic_identification.py` 的实测对比：
 
-| 方法 | 独立傅里叶验证段平均 RMS (N·m) | 100 组随机位形 $\lambda_{\min}(M(q))$ | 全局 $M(q) \succ 0$ |
+| 方法 | 独立傅里叶验证段平均 RMS (N·m) | 100 组随机位形最小特征值 `λ_min(M(q))` | 全局正定 `M(q) > 0` |
 | :--- | :---: | :---: | :---: |
 | 仅 CAD 先验（未辨识） | `1.4036` | `+0.002803` | 是（力矩误差大） |
 | 传统无约束最小二乘（OLS） | `0.0542` | **`-0.010544`** | **否（CRBA 失效）** |

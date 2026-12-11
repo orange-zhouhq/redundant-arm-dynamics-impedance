@@ -4,7 +4,7 @@
 
 **English** | [简体中文](README_ZH.md)
 
-An open-source, hardware-agnostic reference implementation and technical guide covering **3-stage dynamics identification** (guaranteeing physically consistent $M(q) \succ 0$), **200 Hz excitation trajectory generation**, and **dynamically consistent Cartesian impedance & dual-arm cooperative admittance control** for 7-DOF redundant manipulators (C++17 & Python).
+An open-source, hardware-agnostic reference implementation and technical guide covering **3-stage dynamics identification** (guaranteeing physically consistent positive-definite mass matrix `M(q) > 0`), **200 Hz excitation trajectory generation**, and **dynamically consistent Cartesian impedance & dual-arm cooperative admittance control** for 7-DOF redundant manipulators (C++17 & Python).
 
 > **Sanitization & Open-Source Notice**: This repository contains only generic robotics algorithms, synthetic benchmarks, and generic 7-DOF example trajectories. It contains **no** proprietary URDFs, CAD meshes, vendor-specific joint limits, real-robot calibration files, or private middleware interfaces. To adapt the trajectory generator to a specific robot, edit `trajectories/config_generic_7dof.json` and pass an optional geometric collision checker callback.
 
@@ -14,10 +14,10 @@ An open-source, hardware-agnostic reference implementation and technical guide c
 
 | Module | Files | Description |
 | :--- | :--- | :--- |
-| **Technical Article Draft** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | In-depth Chinese technical article covering 3-stage excitation design, JTS vs. motor-current static calibration, physically consistent $M(q) \succ 0$ identification, dynamically consistent null-space Cartesian impedance, and dual-arm cooperative admittance (with full references `[1]–[12]`) |
+| **Technical Article Draft** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | In-depth Chinese technical article covering 3-stage excitation design, JTS vs. motor-current static calibration, physically consistent `M(q) > 0` identification, dynamically consistent null-space Cartesian impedance, and dual-arm cooperative admittance (with full references `[1]–[12]`) |
 | **3-Stage Excitation Trajectories** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | Generic 7-DOF 200 Hz generator and pre-generated datasets: 32-pose quintic static gravity grid (`static_grid_200Hz.csv`), axis-wise 3-speed Stribeck friction sweeps (`stribeck_200Hz.csv`), and 5-harmonic dynamic Fourier excitation (`fourier_ident_200Hz.csv`, `2.5–3.5 rad/s²`) |
-| **Dynamics Identification Solver** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy Featherstone RNEA/CRBA engine + exact $7 \times 70$ linear inertial regressor + 3-stage solver: JTS `(s, o)` & static gravity calibration → globally optimal 1D-grid NNLS Stribeck friction → $4 \times 4$ pseudo-inertia Cholesky parameterization ($J_i = L_i L_i^T \succ 0$) via analytical-gradient L-BFGS |
-| **Cartesian Impedance & Dual-Arm Admittance** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | Zero-heap 1 kHz **C++17 (Eigen3)** implementation + synchronized **Python/NumPy** reference: Khatib dynamically consistent null-space projection, velocity feedforward damping, payload gravity + 3D wrist lever-arm feedforward, JTS-based collision softening $\alpha_{\text{coll}}$, and shared virtual-object 3D dual-arm cooperative admittance |
+| **Dynamics Identification Solver** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy Featherstone RNEA/CRBA engine + exact 7×70 linear inertial regressor + 3-stage solver: JTS `(s, o)` & static gravity calibration → globally optimal 1D-grid NNLS Stribeck friction → 4×4 pseudo-inertia Cholesky parameterization (`J_i = L_i L_i^T > 0`) via analytical-gradient L-BFGS |
+| **Cartesian Impedance & Dual-Arm Admittance** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | Zero-heap 1 kHz **C++17 (Eigen3)** implementation + synchronized **Python/NumPy** reference: Khatib dynamically consistent null-space projection, velocity feedforward damping, payload gravity + 3D wrist lever-arm feedforward, JTS-based collision softening (`alpha_coll`), and shared virtual-object 3D dual-arm cooperative admittance |
 
 ---
 
@@ -41,7 +41,7 @@ flowchart TD
 
 On a synthetic 7-DOF benchmark with ~15% inertial perturbation from CAD, JTS gain/offset miscalibration, nonlinear Stribeck friction, and `0.18 N·m` Gaussian torque noise (`identification/demo_synthetic_identification.py`):
 
-| Method | Held-Out Fourier Validation RMS (N·m) | Min Eigenvalue $\lambda_{\min}(M(q))$ over 100 Poses | Global $M(q) \succ 0$ |
+| Method | Held-Out Fourier Validation RMS (N·m) | Min Eigenvalue `λ_min(M(q))` over 100 Poses | Global `M(q) > 0` |
 | :--- | :---: | :---: | :---: |
 | CAD Prior Only (Unidentified) | `1.4036` | `+0.002803` | Yes (large torque error) |
 | Unconstrained OLS | `0.0542` | **`-0.010544`** | **No (CRBA fails SPD)** |
