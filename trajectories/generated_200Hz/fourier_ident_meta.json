@@ -1,0 +1,13 @@
+{
+  "kind": "5_harmonic_fourier_with_pauses_and_validation",
+  "rate_hz": 200.0,
+  "fit_start_s": 4.0,
+  "fit_end_s": 39.995,
+  "validation_start_s": 41.995,
+  "validation_end_s": 59.99,
+  "total_duration_s": 63.985,
+  "target_acc_rad_s2": [
+    2.5,
+    3.5
+  ]
+}
