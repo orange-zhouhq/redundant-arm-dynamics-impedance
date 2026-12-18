@@ -13,8 +13,10 @@ self-collision / workspace clearance constraints for any specific robot model.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 from pathlib import Path
+import sys
 from typing import Callable
 
 import numpy as np
@@ -302,6 +304,289 @@ def generate_fourier_excitation(
     return q_all, meta
 
 
+# =============================================================================
+# Base-Parameter Condition-Number Optimized Fourier Excitation (Zero-Vel/Acc)
+# =============================================================================
+
+
+@dataclass
+class FourierTrajectory:
+    """Analytical K-harmonic finite Fourier excitation trajectory for 7-DOF arms.
+
+    Parameterization:
+        q_j(t)   = q0_j + sum_{k=1..K} [ A_{j,k} sin(k w t) + B_{j,k} cos(k w t) ]
+        qd_j(t)  =        sum_{k=1..K} [ (k w) A_{j,k} cos(k w t) - (k w) B_{j,k} sin(k w t) ]
+        qdd_j(t) =       -sum_{k=1..K} [ (k w)^2 A_{j,k} sin(k w t) + (k w)^2 B_{j,k} cos(k w t) ]
+    so qd(0) = qd(T) = 0 iff sum_k k A_{j,k} = 0, and qdd(0) = qdd(T) = 0 iff sum_k k^2 B_{j,k} = 0.
+    """
+
+    q0: np.ndarray  # (7,)
+    A: np.ndarray  # (7, K)
+    B: np.ndarray  # (7, K)
+    omega: float  # fundamental angular frequency 2*pi / T [rad/s]
+
+    @property
+    def n_joints(self) -> int:
+        return int(self.q0.shape[0])
+
+    @property
+    def K(self) -> int:
+        return int(self.A.shape[1])
+
+    @property
+    def period(self) -> float:
+        return float(2.0 * np.pi / self.omega)
+
+    def project_boundary(self) -> "FourierTrajectory":
+        """Orthogonally project (A, B) to enforce exact qd(0)=qd(T)=0 and qdd(0)=qdd(T)=0."""
+        k = np.arange(1, self.K + 1, dtype=np.float64)
+        cA = k[None, :]
+        cB = (k * k)[None, :]
+        A = self.A - np.sum(self.A * cA, axis=1, keepdims=True) / float(np.sum(cA * cA)) * cA
+        B = self.B - np.sum(self.B * cB, axis=1, keepdims=True) / float(np.sum(cB * cB)) * cB
+        # Also shift q0 so q(0) stays near q0 (optional: keep q0 fixed, q(0) = q0 + sum(B))
+        return FourierTrajectory(self.q0.copy(), A, B, self.omega)
+
+    def sample(self, n_samples: int, n_periods: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Analytically evaluate (t, q, qd, qdd) over n_periods."""
+        dur = n_periods * self.period
+        t = np.linspace(0.0, dur, n_samples, endpoint=False, dtype=np.float64)
+        k = np.arange(1, self.K + 1, dtype=np.float64)
+        kw = k * self.omega  # (K,)
+        arg = t[:, None] * kw[None, :]  # (N, K)
+        S = np.sin(arg)
+        C = np.cos(arg)
+
+        q = self.q0[None, :] + S @ self.A.T + C @ self.B.T
+        qd = C @ (self.A * kw[None, :]).T - S @ (self.B * kw[None, :]).T
+        qdd = -S @ (self.A * (kw * kw)[None, :]).T - C @ (self.B * (kw * kw)[None, :]).T
+        return t, q, qd, qdd
+
+    def scale_speed(self, speed_factor: float) -> "FourierTrajectory":
+        """Return a time-scaled trajectory with identical path q(tau) at `speed_factor` velocity.
+
+        Used to generate 100% / 50% / 25% cross-speed validation trajectories that cleanly
+        separate velocity-dependent friction from acceleration-dependent inertia.
+        """
+        if speed_factor <= 0.0:
+            raise ValueError("speed_factor must be positive.")
+        return FourierTrajectory(self.q0.copy(), self.A.copy(), self.B.copy(), self.omega * speed_factor)
+
+
+def fit_fourier_limits(
+    traj: FourierTrajectory,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    vmax: np.ndarray,
+    amax: np.ndarray,
+    n_check: int = 240,
+    safety: float = 0.97,
+) -> FourierTrajectory:
+    """Scale each joint's (A, B) to utilize its position/velocity/acceleration budget without violation."""
+    out = FourierTrajectory(traj.q0.copy(), traj.A.copy(), traj.B.copy(), traj.omega)
+    for _ in range(6):
+        _, q, qd, qdd = out.sample(n_check, 1.0)
+        scales = np.ones(out.n_joints, dtype=np.float64)
+        for j in range(out.n_joints):
+            q0 = float(out.q0[j])
+            dev = q[:, j] - q0
+            kval = 1e9
+            if float(np.max(dev)) > 1e-12:
+                kval = min(kval, (float(hi[j]) - q0) / float(np.max(dev)))
+            if float(np.min(dev)) < -1e-12:
+                kval = min(kval, (q0 - float(lo[j])) / float(np.max(-dev)))
+            max_v = float(np.max(np.abs(qd[:, j])))
+            if max_v > 1e-12:
+                kval = min(kval, float(vmax[j]) / max_v)
+            max_a = float(np.max(np.abs(qdd[:, j])))
+            if max_a > 1e-12:
+                kval = min(kval, float(amax[j]) / max_a)
+            target = min(6.0, safety * kval)
+            if abs(target - 1.0) > 0.02:
+                scales[j] = max(target, 1e-4)
+        if np.all(np.abs(scales - 1.0) <= 0.02):
+            break
+        out.A *= scales[:, None]
+        out.B *= scales[:, None]
+
+    # Final strict shrink if numerical rounding exceeded any limit
+    for _ in range(4):
+        _, q, qd, qdd = out.sample(n_check, 1.0)
+        bad = False
+        for j in range(out.n_joints):
+            if (
+                float(np.max(q[:, j])) > float(hi[j]) + 1e-9
+                or float(np.min(q[:, j])) < float(lo[j]) - 1e-9
+                or float(np.max(np.abs(qd[:, j]))) > float(vmax[j]) + 1e-9
+                or float(np.max(np.abs(qdd[:, j]))) > float(amax[j]) + 1e-9
+            ):
+                bad = True
+                out.A[j] *= 0.96
+                out.B[j] *= 0.96
+        if not bad:
+            break
+    return out
+
+
+def _pivoted_qr_base_indices(X: np.ndarray, tol: float = 1e-8) -> np.ndarray:
+    """Pure-NumPy column-pivoted Modified Gram-Schmidt to extract linearly independent base columns."""
+    R_work = np.asarray(X, dtype=np.float64).copy()
+    n_cols = R_work.shape[1]
+    piv = np.arange(n_cols, dtype=int)
+    norms_sq = np.sum(R_work * R_work, axis=0)
+    max_norm = float(np.sqrt(np.max(norms_sq))) if n_cols > 0 else 0.0
+    if max_norm <= 1e-30:
+        return np.array([], dtype=int)
+
+    selected: list[int] = []
+    for k in range(min(R_work.shape[0], n_cols)):
+        rel_idx = int(np.argmax(norms_sq[k:])) + k
+        if np.sqrt(max(norms_sq[rel_idx], 0.0)) <= tol * max_norm:
+            break
+        if rel_idx != k:
+            R_work[:, [k, rel_idx]] = R_work[:, [rel_idx, k]]
+            piv[[k, rel_idx]] = piv[[rel_idx, k]]
+            norms_sq[[k, rel_idx]] = norms_sq[[rel_idx, k]]
+        v = R_work[:, k]
+        vn = float(np.linalg.norm(v))
+        if vn <= tol * max_norm:
+            break
+        u = v / vn
+        selected.append(int(piv[k]))
+        if k + 1 < n_cols:
+            proj = u @ R_work[:, k + 1 :]
+            R_work[:, k + 1 :] -= np.outer(u, proj)
+            norms_sq[k + 1 :] = np.sum(R_work[:, k + 1 :] ** 2, axis=0)
+    return np.sort(np.asarray(selected, dtype=int))
+
+
+def optimize_base_parameter_fourier(
+    arm: object,
+    safe_lo: np.ndarray,
+    safe_hi: np.ndarray,
+    vmax: np.ndarray,
+    amax: np.ndarray,
+    validator: PoseValidator | None = None,
+    period_s: float = 16.0,
+    harmonics: int = 5,
+    n_eval: int = 60,
+    n_candidates: int = 40,
+    seed: int = 20261214,
+) -> tuple[FourierTrajectory, dict]:
+    """Optimize a boundary-projected Fourier trajectory to minimize base-parameter condition number.
+
+    Targets the A-chain inertial base parameters: [7-link 42 inertia columns | 7 joint bias columns],
+    enforces exact qd(0)=qd(T)=0, qdd(0)=qdd(T)=0 via boundary projection, and fits per-axis limits.
+    """
+    rng = np.random.default_rng(seed)
+    q0 = 0.5 * (safe_lo + safe_hi)
+    omega = 2.0 * np.pi / period_s
+    # Free inertia columns (Ixx, Ixy, Ixz, Iyy, Iyz, Izz) per link + 7 joint bias columns
+    free_cols = np.asarray([10 * i + c for i in range(7) for c in range(4, 10)], dtype=int)
+
+    def make_X(q: np.ndarray, qd: np.ndarray, qdd: np.ndarray) -> np.ndarray:
+        Y = arm.regressor(q, qd, qdd)  # type: ignore[attr-defined]
+        X = np.zeros((7, len(free_cols) + 7), dtype=np.float64)
+        X[:, : len(free_cols)] = Y[:, free_cols]
+        X[:, len(free_cols) :] = np.eye(7)
+        return X
+
+    # Extract base-parameter column indices from random feasible states
+    X_rand = np.vstack(
+        [
+            make_X(
+                rng.uniform(safe_lo, safe_hi),
+                rng.uniform(-vmax, vmax),
+                rng.uniform(-amax, amax),
+            )
+            for _ in range(120)
+        ]
+    )
+    base_idx = _pivoted_qr_base_indices(X_rand, tol=1e-7)
+
+    def eval_cond(traj: FourierTrajectory, n_pts: int = n_eval) -> float:
+        _, q, qd, qdd = traj.sample(n_pts, 1.0)
+        X = np.vstack([make_X(q[k], qd[k], qdd[k]) for k in range(n_pts)])
+        s = np.linalg.svd(X[:, base_idx], compute_uv=False)
+        return float(s[0] / max(s[-1], 1e-30))
+
+    def is_valid(traj: FourierTrajectory) -> bool:
+        _, q, qd, qdd = traj.sample(max(n_eval, 120), 1.0)
+        if np.any(q < safe_lo - 1e-8) or np.any(q > safe_hi + 1e-8):
+            return False
+        if np.any(np.abs(qd) > vmax + 1e-8) or np.any(np.abs(qdd) > amax + 1e-8):
+            return False
+        if validator is not None:
+            if not all(validator(q[k]) for k in range(0, len(q), 6)):
+                return False
+        return True
+
+    k_decay = np.arange(1, harmonics + 1, dtype=np.float64) ** 0.8
+    best_traj: FourierTrajectory | None = None
+    best_cond = float("inf")
+    baseline_cond = float("inf")
+
+    for idx in range(n_candidates):
+        A_raw = rng.normal(0.0, 1.0, size=(7, harmonics)) / k_decay[None, :]
+        B_raw = rng.normal(0.0, 1.0, size=(7, harmonics)) / k_decay[None, :]
+        cand = fit_fourier_limits(
+            FourierTrajectory(q0.copy(), A_raw, B_raw, omega).project_boundary(),
+            safe_lo,
+            safe_hi,
+            vmax,
+            amax,
+        )
+        if not is_valid(cand):
+            continue
+        c = eval_cond(cand)
+        if baseline_cond == float("inf"):
+            baseline_cond = c
+        if c < best_cond:
+            best_traj = cand
+            best_cond = c
+
+    if best_traj is None:
+        raise RuntimeError("Failed to find a feasible base-parameter Fourier trajectory.")
+
+    # Local coordinate refinement around best candidate
+    for _ in range(2):
+        improved = False
+        for j in range(7):
+            for factor in (0.90, 0.96, 1.05):
+                A_try = best_traj.A.copy()
+                B_try = best_traj.B.copy()
+                A_try[j] *= factor
+                B_try[j] *= factor
+                cand = fit_fourier_limits(
+                    FourierTrajectory(q0.copy(), A_try, B_try, omega).project_boundary(),
+                    safe_lo,
+                    safe_hi,
+                    vmax,
+                    amax,
+                )
+                if not is_valid(cand):
+                    continue
+                c = eval_cond(cand)
+                if c < best_cond:
+                    best_traj = cand
+                    best_cond = c
+                    improved = True
+        if not improved:
+            break
+
+    meta = {
+        "kind": "base_parameter_optimized_fourier",
+        "harmonics": harmonics,
+        "period_s": period_s,
+        "base_rank": int(len(base_idx)),
+        "cond_baseline": round(float(baseline_cond), 3),
+        "cond_optimized": round(float(best_cond), 3),
+        "boundary": "projected: sum(k*A_k)=0, sum(k^2*B_k)=0 (qd(0)=qd(T)=0, qdd(0)=qdd(T)=0)",
+        "q0": [round(float(x), 6) for x in best_traj.q0],
+    }
+    return best_traj, meta
+
+
 def audit_trajectory(q_all: np.ndarray, rate_hz: float, soft_lo: np.ndarray, soft_hi: np.ndarray) -> dict:
     qd = np.diff(q_all, axis=0) * rate_hz
     qdd = np.diff(qd, axis=0) * rate_hz
@@ -317,7 +602,12 @@ def audit_trajectory(q_all: np.ndarray, rate_hz: float, soft_lo: np.ndarray, sof
     }
 
 
-def generate_all(config_path: Path, out_dir: Path, validator: PoseValidator | None = None) -> dict:
+def generate_all(
+    config_path: Path,
+    out_dir: Path,
+    validator: PoseValidator | None = None,
+    optimize_base: bool = False,
+) -> dict:
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     rate_hz = float(cfg["rate_hz"])
     soft_lo = np.asarray(cfg["soft_limits_lo_rad"], dtype=np.float64)
@@ -354,11 +644,48 @@ def generate_all(config_path: Path, out_dir: Path, validator: PoseValidator | No
         encoding="utf-8",
     )
 
-    report = {
+    report: dict = {
         "static_grid": {"csv": p_static.name, **audit_trajectory(q_static, rate_hz, soft_lo, soft_hi)},
         "stribeck_sweeps": {"csv": p_stribeck.name, **audit_trajectory(q_stribeck, rate_hz, soft_lo, soft_hi)},
         "fourier_dynamic": {"csv": p_fourier.name, **audit_trajectory(q_fourier, rate_hz, soft_lo, soft_hi)},
     }
+
+    if optimize_base:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "identification"))
+        from dynamics_model import Generic7DofArm
+
+        arm = Generic7DofArm.default_srs()
+        vmax = np.full(7, float(cfg["fourier"]["max_vel_rad_s"]), dtype=np.float64)
+        amax = np.full(7, float(cfg["fourier"]["main_target_acc_rad_s2"][1]), dtype=np.float64)
+        best_traj, base_meta = optimize_base_parameter_fourier(
+            arm, safe_lo, safe_hi, vmax, amax, validator=default_validator, period_s=16.0, harmonics=5
+        )
+        n_pts = int(round(3.0 * best_traj.period * rate_hz))
+        _, q_opt, _, _ = best_traj.sample(n_pts, 3.0)
+        p_opt = out_dir / "fourier_base_opt_200Hz.csv"
+        save_csv(p_opt, q_opt, rate_hz)
+
+        # Export 50% speed variant for cross-speed inertia vs. friction validation
+        half_traj = best_traj.scale_speed(0.5)
+        _, q_half, _, _ = half_traj.sample(int(round(2.0 * half_traj.period * rate_hz)), 2.0)
+        p_half = out_dir / "fourier_base_opt_50pct_200Hz.csv"
+        save_csv(p_half, q_half, rate_hz)
+
+        (out_dir / "fourier_base_opt_meta.json").write_text(
+            json.dumps(base_meta, indent=2),
+            encoding="utf-8",
+        )
+        report["fourier_base_opt"] = {
+            "csv": p_opt.name,
+            "cond_optimized": base_meta["cond_optimized"],
+            "base_rank": base_meta["base_rank"],
+            **audit_trajectory(q_opt, rate_hz, soft_lo, soft_hi),
+        }
+        report["fourier_base_opt_50pct"] = {
+            "csv": p_half.name,
+            **audit_trajectory(q_half, rate_hz, soft_lo, soft_hi),
+        }
+
     (out_dir / "trajectory_audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
@@ -375,8 +702,13 @@ def main() -> None:
         type=Path,
         default=Path(__file__).resolve().parent / "generated_200Hz",
     )
+    parser.add_argument(
+        "--optimize-base",
+        action="store_true",
+        help="Also optimize a boundary-projected base-parameter Fourier trajectory and 50%% cross-speed variant.",
+    )
     args = parser.parse_args()
-    rep = generate_all(args.config, args.out_dir)
+    rep = generate_all(args.config, args.out_dir, optimize_base=args.optimize_base)
     print(json.dumps(rep, indent=2))
 
 

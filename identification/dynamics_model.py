@@ -363,6 +363,33 @@ class Generic7DofArm:
                     F_block = X_up[i].T @ F_block
         return Y
 
+    def gravity_basis_regressors(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return (Y_gx, Y_gy, Y_gz) each (7, 70) such that Y_g(q; g) = gx*Y_gx + gy*Y_gy + gz*Y_gz.
+
+        Enables exact, fast 2-DOF base-mounting gravity tilt calibration without recomputing
+        kinematics inside the optimizer loop.
+        """
+        X_up, S = self._joint_transforms(q)
+        zeros3 = np.zeros(3, dtype=np.float64)
+        basis = []
+        for axis_idx in range(3):
+            g_unit = np.zeros(3, dtype=np.float64)
+            g_unit[axis_idx] = 1.0
+            a0 = np.concatenate([zeros3, -g_unit])
+            a = [np.zeros(6, dtype=np.float64) for _ in range(7)]
+            for i in range(7):
+                a[i] = X_up[i] @ (a0 if i == 0 else a[i - 1])
+            Y = np.zeros((7, 70), dtype=np.float64)
+            v_zero = np.zeros(6, dtype=np.float64)
+            for k in range(7):
+                F_block = _body_wrench_regressor(v_zero, a[k])
+                for i in range(k, -1, -1):
+                    Y[i, 10 * k : 10 * (k + 1)] = S[i] @ F_block
+                    if i > 0:
+                        F_block = X_up[i].T @ F_block
+            basis.append(Y)
+        return basis[0], basis[1], basis[2]
+
     def mass_matrix(self, q: np.ndarray, pi_all: np.ndarray, armature: np.ndarray | None = None) -> np.ndarray:
         """Composite Rigid Body Algorithm (CRBA) 7x7 mass matrix M(q)."""
         X_up, S = self._joint_transforms(q)
@@ -385,6 +412,69 @@ class Generic7DofArm:
         return M
 
 
+def gravity_vector_from_tilt(rx: float, ry: float, g0: float = 9.80665) -> np.ndarray:
+    """Base-frame gravity vector under small 2-DOF base-mounting tilt (rx, ry) in radians.
+
+    g(rx, ry) = R_y(ry) @ R_x(rx) @ [0, 0, -g0]^T.
+    """
+    Rx = rot_axis(np.array([1.0, 0.0, 0.0]), rx)
+    Ry = rot_axis(np.array([0.0, 1.0, 0.0]), ry)
+    return Ry @ Rx @ np.array([0.0, 0.0, -g0], dtype=np.float64)
+
+
+def parallel_axis_shift_origin_prior(
+    pi_cad: np.ndarray,
+    m_new: np.ndarray,
+    com_new: np.ndarray,
+) -> np.ndarray:
+    """Shift CAD origin inertia prior to updated (m_new, com_new) via Parallel Axis Theorem.
+
+    When Stage 3A updates a link's CoM from c_cad to c_new, keeping the old origin inertia
+    I_{O,cad} as the Stage 3B prior implicitly locks the CoM back toward c_cad (because
+    I_O = I_C + m*(||c||^2 I - c c^T)). Instead, we preserve the centroidal inertia I_{C,cad}
+    (scaled by m_new / m_cad) and recompute:
+        I_{O,prior} = (m_new / m_cad) * I_{C,cad} + m_new * (||c_new||^2 I - c_new c_new^T).
+    """
+    pi_out = np.zeros_like(pi_cad, dtype=np.float64)
+    n_links = len(pi_cad) // 10
+    for i in range(n_links):
+        p = pi_cad[10 * i : 10 * (i + 1)]
+        m_cad = max(float(p[0]), 1e-6)
+        c_cad = p[1:4] / m_cad
+        I_org_cad = np.array(
+            [
+                [p[4], p[5], p[6]],
+                [p[5], p[7], p[8]],
+                [p[6], p[8], p[9]],
+            ],
+            dtype=np.float64,
+        )
+        # Extract CAD centroidal inertia I_C = I_O - m*(||c||^2 I - c c^T)
+        I_com_cad = I_org_cad - m_cad * (float(c_cad @ c_cad) * np.eye(3) - np.outer(c_cad, c_cad))
+        # Ensure centroidal inertia is symmetric PSD
+        eigvals, eigvecs = np.linalg.eigh(0.5 * (I_com_cad + I_com_cad.T))
+        I_com_cad = (eigvecs * np.maximum(eigvals, 1e-6)) @ eigvecs.T
+
+        mi = float(m_new[i])
+        ci = np.asarray(com_new[i], dtype=np.float64)
+        I_com_scaled = (mi / m_cad) * I_com_cad
+        I_org_new = I_com_scaled + mi * (float(ci @ ci) * np.eye(3) - np.outer(ci, ci))
+        hi = mi * ci
+        pi_out[10 * i : 10 * (i + 1)] = [
+            mi,
+            hi[0],
+            hi[1],
+            hi[2],
+            I_org_new[0, 0],
+            I_org_new[0, 1],
+            I_org_new[0, 2],
+            I_org_new[1, 1],
+            I_org_new[1, 2],
+            I_org_new[2, 2],
+        ]
+    return pi_out
+
+
 def stribeck_friction(
     qd: np.ndarray,
     fc: np.ndarray,
@@ -398,3 +488,27 @@ def stribeck_friction(
     sign_smooth = np.tanh(qd / v_eps)
     stribeck_term = fc + (fs - fc) * np.exp(-np.power(np.abs(qd) / np.maximum(vs, 1e-4), delta))
     return sign_smooth * stribeck_term + fv * qd
+
+
+def asymmetric_stribeck_friction(
+    qd: np.ndarray,
+    fc_pos: np.ndarray,
+    fs_pos: np.ndarray,
+    vs_pos: np.ndarray,
+    fv_pos: np.ndarray,
+    fc_neg: np.ndarray,
+    fs_neg: np.ndarray,
+    vs_neg: np.ndarray,
+    fv_neg: np.ndarray,
+    v_eps: float = 0.01,
+    delta: float = 1.5,
+) -> np.ndarray:
+    """Direction-asymmetric Stribeck + Coulomb + viscous joint friction torque.
+
+    Harmonic drives and cable routing frequently exhibit 10-30% friction asymmetry
+    between positive and negative joint rotations. Uses smooth blending around qd = 0.
+    """
+    tau_pos = stribeck_friction(qd, fc_pos, fs_pos, vs_pos, fv_pos, v_eps=v_eps, delta=delta)
+    tau_neg = stribeck_friction(qd, fc_neg, fs_neg, vs_neg, fv_neg, v_eps=v_eps, delta=delta)
+    w_pos = 0.5 * (1.0 + np.tanh(qd / v_eps))
+    return w_pos * tau_pos + (1.0 - w_pos) * tau_neg

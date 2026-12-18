@@ -15,8 +15,8 @@ An open-source, hardware-agnostic reference implementation and technical guide c
 | Module | Files | Description |
 | :--- | :--- | :--- |
 | **Technical Article Draft** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | In-depth Chinese technical article covering 3-stage excitation design, JTS vs. motor-current static calibration, physically consistent `M(q) > 0` identification, dynamically consistent null-space Cartesian impedance, and dual-arm cooperative admittance (with full references `[1]–[12]`) |
-| **3-Stage Excitation Trajectories** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | Generic 7-DOF 200 Hz generator and pre-generated datasets: 32-pose quintic static gravity grid (`static_grid_200Hz.csv`), axis-wise 3-speed Stribeck friction sweeps (`stribeck_200Hz.csv`), and 5-harmonic dynamic Fourier excitation (`fourier_ident_200Hz.csv`, `2.5–3.5 rad/s²`) |
-| **Dynamics Identification Solver** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy Featherstone RNEA/CRBA engine + exact 7×70 linear inertial regressor + 3-stage solver: JTS `(s, o)` & static gravity calibration → globally optimal 1D-grid NNLS Stribeck friction → 4×4 pseudo-inertia Cholesky parameterization (`J_i = L_i L_i^T > 0`) via analytical-gradient L-BFGS |
+| **3-Stage & Base-Optimized Excitation** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | Generic 7-DOF 200 Hz generator: 32-pose quintic static grid, 3-speed Stribeck sweeps, 5-harmonic Fourier excitation, plus **base-parameter QR/SVD condition-number optimization** (`--optimize-base`) with exact zero-vel/zero-acc boundary projection (`Σ k·A_k = 0, Σ k²·B_k = 0`) and multi-speed (`100%/50%`) cross-speed validation variants |
+| **Dual-Chain Identification & Preprocessing** | [identification/signal_preprocessing.py](identification/signal_preprocessing.py)<br>[identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy zero-phase Butterworth + 4th-order central diff + multi-period synchronous averaging + stationary tare; Featherstone RNEA/CRBA + exact gravity-basis decomposition; **A-chain/B-chain decoupled identification**: Stage 3A unbiased sensor-space `(s, o)` + mass-anchored bounded CoM + 2-DOF base tilt → Stage 3B Parallel-Axis-shifted **Loewner-bounded 4×4 pseudo-inertia SDP** (with pure-NumPy Cholesky-SPD fallback) → B-chain asymmetric Stribeck + reflected rotor inertia (`armature`) |
 | **Cartesian Impedance & Dual-Arm Admittance** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | Zero-heap 1 kHz **C++17 (Eigen3)** implementation + synchronized **Python/NumPy** reference: Khatib dynamically consistent null-space projection, velocity feedforward damping, payload gravity + 3D wrist lever-arm feedforward, JTS-based collision softening (`alpha_coll`), and shared virtual-object 3D dual-arm cooperative admittance |
 
 ---
@@ -46,6 +46,7 @@ On a synthetic 7-DOF benchmark with ~15% inertial perturbation from CAD, JTS gai
 | CAD Prior Only (Unidentified) | `1.4036` | `+0.002803` | Yes (large torque error) |
 | Unconstrained OLS | `0.0542` | **`-0.010544`** | **No (CRBA fails SPD)** |
 | **3-Stage + Pseudo-Inertia Cholesky SPD** | **`0.0512`** | **`+0.001570`** | **Yes (100% physical)** |
+| **Dual-Chain B1 (Stage 3A Tilt/CoM + Stage 3B Loewner SDP + B-Chain Asymmetric Stribeck & Armature)** | **`0.0752` (motor) / `0.1123` (A-chain)** | **`+0.001606`** | **Yes (tilt err `< 0.04°`)** |
 
 ---
 
@@ -56,7 +57,8 @@ On a synthetic 7-DOF benchmark with ~15% inertial perturbation from CAD, JTS gai
 ```bash
 python3 trajectories/generate_7dof_excitation.py \
   --config trajectories/config_generic_7dof.json \
-  --out-dir trajectories/generated_200Hz
+  --out-dir trajectories/generated_200Hz \
+  --optimize-base
 ```
 
 ### 2. Run End-to-End Synthetic Dynamics Identification Benchmark

@@ -93,6 +93,18 @@ $$
 
 参考实现见：[identification/dynamics_model.py](../identification/dynamics_model.py) 与 [identification/identify_7dof.py](../identification/identify_7dof.py)。
 
+### 3.4 进阶工程实践：A/B 双链解耦、无偏传感器空间与 Loewner 盒约束 SDP
+
+在具备**输出侧关节力矩传感器（JTS）与电机相电流双测量通道**的 7 轴臂上，进一步将辨识拆分为 **A 链（输出侧刚体动力学）** 与 **B 链（传动/电机侧摩擦与转子惯量）**，可显著提升辨识可解释性与抗噪声能力：
+
+1. **相位一致信号预处理（`identification/signal_preprocessing.py`）**：对编码器位置 `q(t)` 与力矩通道施加完全相同的零相位 Butterworth 低通滤波，直接对滤波后的 `q(t)` 用**四阶中心差分**求 `qd(t)` 与 `qdd(t)`；对周期傅里叶激励执行**多周期同步平均**（降噪 $\sqrt{N_{\text{periods}}}$ 倍且无谐波畸变），并从静止窗口提取每趟 `per-run tare` 消除开机/温漂偏置。
+2. **Stage 3A 无偏传感器空间标定**：锚定 CAD 质量先验（±4%），联合辨识有界质心偏移 `c_i`、JTS 刻度/零偏 `(s, o)` 及可选 2-DOF 基座安装倾角 `(r_x, r_y)`（通过精确线性重力基分解 $Y_g(q; g) = g_x Y_{g_x} + g_y Y_{g_y} + g_z Y_{g_z}$ 加速）。关键点在于使用**无偏传感器空间残差** $(s \tau_g + o - \tau_{\text{raw}})/|s_{\text{ref}}|$，彻底规避物理空间残差 $(\tau_{\text{raw}} - o)/s - \tau_g$ 中常见的 `1/s` 刻度膨胀陷阱。
+3. **Stage 3B 平行轴先验修正 + 质心伪惯量 Loewner 盒约束 SDP**：当 Stage 3A 更新连杆质心 `c_i` 后，先用平行轴定理将 CAD 原点惯量先验同步平移至新质心（避免旧原点惯量先验反锁质心），再锁定 `(m_i, h_i)` 求解凸 SDP：
+   $$0.45\,\Sigma_{C,\text{prior},i} \preceq \Sigma_{C,i} \preceq 2.20\,\Sigma_{C,\text{prior},i}$$
+   由 Schur 补定理严格保证 4×4 伪惯量正定且全局 `M(q) > 0`，同时杜绝无界 SPD 优化中惯量贴边至 `1e-5` 的退化现象（若未安装 `cvxpy`，自动回退至纯 NumPy Cholesky-SPD 求解器）。
+4. **B 链传动解耦（非对称 Stribeck + 折算转子惯量 `armature`）**：直接构造传动侧力矩 $\tau_{\text{trans}} = \tau_{\text{motor}} - \tau_{\text{JTS,cal}}$，先在恒速扫速段分别拟合正/反向非对称 Stribeck 摩擦，再锁定摩擦参数在动态傅里叶段拟合非负折算转子惯量 `armature >= 0` 与每趟电机偏置。
+5. **基参数条件数优化激励轨迹（`--optimize-base`）**：针对 A 链自由惯量列与偏置列的最小基参数子集，以回归矩阵奇异值条件数最小化为目标优化 5 谐波傅里叶系数，通过正交投影严格保证起止零速零加速度（$\sum_k k A_k = 0,\; \sum_k k^2 B_k = 0$），并支持一键生成 `100%/50%` 跨速度解耦验证轨迹。
+
 ---
 
 ## 四、冗余 7 轴机械臂的笛卡尔阻抗与双臂协同导纳

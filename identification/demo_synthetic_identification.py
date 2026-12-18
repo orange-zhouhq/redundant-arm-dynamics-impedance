@@ -22,15 +22,27 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dynamics_model import Generic7DofArm, cholesky_theta_to_params, params_to_cholesky_theta, stribeck_friction
+from dynamics_model import (
+    Generic7DofArm,
+    asymmetric_stribeck_friction,
+    cholesky_theta_to_params,
+    gravity_vector_from_tilt,
+    parallel_axis_shift_origin_prior,
+    params_to_cholesky_theta,
+    stribeck_friction,
+)
 from identify_7dof import (
+    fit_bchain_asymmetric_stribeck_and_armature,
     fit_jts_and_static_gravity,
     fit_physical_spd_inertia,
+    fit_stage3a_unbiased_sensor_space,
+    fit_stage3b_loewner_sdp_or_spd,
     fit_stribeck_friction,
     fit_unconstrained_ols,
     min_mass_matrix_eigenvalue,
     stack_regressors,
 )
+from signal_preprocessing import central_diff_4th_order, zero_phase_lowpass_butter
 
 
 def central_diff(q: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
@@ -177,9 +189,171 @@ def run_benchmark(traj_dir: Path) -> dict:
     return summary
 
 
+def run_dual_chain_benchmark(traj_dir: Path, use_sdp: bool = True) -> dict:
+    """End-to-end Dual-Chain (A-chain JTS + B-chain Motor) synthetic benchmark.
+
+    Demonstrates:
+      - Stage 3A: Unbiased sensor-space static calibration with CAD mass anchoring,
+        bounded CoM refinement, JTS (s, o), and 2-DOF base-mounting gravity tilt (rx, ry).
+      - Stage 3B: Parallel-Axis-Theorem prior shift + Centroidal Pseudo-Inertia
+        Loewner-bounded SDP (or pure-NumPy Cholesky-SPD fallback) on A-chain JTS torques.
+      - B-chain: Decoupled asymmetric Stribeck friction + reflected rotor inertia (armature)
+        + motor tare on transmission torque tau_trans = tau_motor - tau_jts_cal.
+    """
+    rng = np.random.default_rng(2026)
+    arm_nom = Generic7DofArm.default_srs()
+    pi_cad = arm_nom.default_cad_params()
+
+    # Ground-truth perturbed arm: small mass error (~2%), CoM shift (~15 mm), inertia scale, + base tilt
+    rx_true, ry_true = 0.018, -0.014  # ~1 deg base mounting tilt
+    g_true = gravity_vector_from_tilt(rx_true, ry_true, g0=9.80665)
+    arm_true = Generic7DofArm(
+        link_offsets=arm_nom.link_offsets.copy(),
+        joint_axes=arm_nom.joint_axes.copy(),
+        ee_offset=arm_nom.ee_offset.copy(),
+        gravity=g_true,
+    )
+    m_cad = np.array([pi_cad[10 * i] for i in range(7)], dtype=np.float64)
+    c_cad = np.array([pi_cad[10 * i + 1 : 10 * i + 4] / m_cad[i] for i in range(7)], dtype=np.float64)
+    m_true = m_cad * (1.0 + rng.uniform(-0.025, 0.025, size=7))
+    c_true = c_cad + rng.uniform(-0.015, 0.015, size=(7, 3))
+    pi_true = parallel_axis_shift_origin_prior(pi_cad, m_true, c_true)
+
+    # JTS calibration & B-chain asymmetric Stribeck + reflected rotor inertia
+    s_true = np.array([1.0, 0.96, 1.04, 0.97, 1.03, 0.95, 1.04])
+    o_true = np.array([0.35, -1.40, 0.55, -0.80, 0.25, -0.30, 0.18])
+    fc_pos = np.array([1.50, 1.80, 1.15, 1.25, 0.75, 0.55, 0.40])
+    fs_pos = fc_pos + np.array([0.70, 0.85, 0.50, 0.55, 0.30, 0.25, 0.18])
+    vs_pos = np.array([0.07, 0.08, 0.07, 0.08, 0.09, 0.09, 0.10])
+    fv_pos = np.array([1.60, 1.95, 1.25, 1.35, 0.80, 0.60, 0.45])
+    # ~18% direction asymmetry on negative rotations
+    fc_neg = fc_pos * 1.18
+    fs_neg = fs_pos * 1.15
+    vs_neg = vs_pos
+    fv_neg = fv_pos * 0.90
+    armature_true = np.array([0.12, 0.14, 0.09, 0.09, 0.05, 0.04, 0.03])
+    motor_tare_true = np.array([0.20, -0.35, 0.15, -0.22, 0.10, -0.08, 0.06])
+    noise_jts = 0.10
+    noise_mot = 0.15
+
+    # 1) Static poses (A-chain JTS)
+    static_poses = np.asarray(
+        json.loads((traj_dir / "static_grid_poses.json").read_text(encoding="utf-8"))["poses"],
+        dtype=np.float64,
+    )
+    tau_stat_true = np.array([arm_true.rnea(q, np.zeros(7), np.zeros(7), pi_true) for q in static_poses])
+    tau_stat_jts = tau_stat_true * s_true[None, :] + o_true[None, :] + rng.normal(0.0, noise_jts * 0.4, tau_stat_true.shape)
+
+    # 2) Stribeck sweeps (A-chain JTS + B-chain motor)
+    arr_str = np.loadtxt(traj_dir / "stribeck_200Hz.csv", delimiter=",", skiprows=1)
+    q_str_full = zero_phase_lowpass_butter(arr_str[:, 1:8], fs=200.0, cutoff_hz=8.0)
+    qd_str_full, qdd_str_full = central_diff_4th_order(q_str_full, 1.0 / 200.0)
+    q_str, qd_str, qdd_str = q_str_full[::8], qd_str_full[::8], qdd_str_full[::8]
+    tau_str_rb = np.array([arm_true.rnea(q_str[k], qd_str[k], qdd_str[k], pi_true) for k in range(len(q_str))])
+    tau_str_fric = asymmetric_stribeck_friction(
+        qd_str, fc_pos, fs_pos, vs_pos, fv_pos, fc_neg, fs_neg, vs_neg, fv_neg
+    )
+    tau_str_jts = tau_str_rb * s_true[None, :] + o_true[None, :] + rng.normal(0.0, noise_jts, tau_str_rb.shape)
+    tau_str_mot = (
+        tau_str_rb + tau_str_fric + armature_true[None, :] * qdd_str + motor_tare_true[None, :]
+        + rng.normal(0.0, noise_mot, tau_str_rb.shape)
+    )
+
+    # 3) Dynamic Fourier (fit + held-out validation)
+    arr_f = np.loadtxt(traj_dir / "fourier_ident_200Hz.csv", delimiter=",", skiprows=1)
+    meta_f = json.loads((traj_dir / "fourier_ident_meta.json").read_text(encoding="utf-8"))
+    t_f = arr_f[:, 0]
+    q_f = zero_phase_lowpass_butter(arr_f[:, 1:8], fs=200.0, cutoff_hz=8.0)
+    qd_f, qdd_f = central_diff_4th_order(q_f, 1.0 / 200.0)
+    fit_mask = (t_f >= meta_f["fit_start_s"]) & (t_f <= meta_f["fit_end_s"])
+    val_mask = (t_f >= meta_f["validation_start_s"]) & (t_f <= meta_f["validation_end_s"])
+    q_fit, qd_fit, qdd_fit = q_f[fit_mask][::5], qd_f[fit_mask][::5], qdd_f[fit_mask][::5]
+    q_val, qd_val, qdd_val = q_f[val_mask][::5], qd_f[val_mask][::5], qdd_f[val_mask][::5]
+
+    tau_fit_rb = np.array([arm_true.rnea(q_fit[k], qd_fit[k], qdd_fit[k], pi_true) for k in range(len(q_fit))])
+    tau_fit_fric = asymmetric_stribeck_friction(
+        qd_fit, fc_pos, fs_pos, vs_pos, fv_pos, fc_neg, fs_neg, vs_neg, fv_neg
+    )
+    tau_fit_jts = tau_fit_rb * s_true[None, :] + o_true[None, :] + rng.normal(0.0, noise_jts, tau_fit_rb.shape)
+    tau_fit_mot = (
+        tau_fit_rb + tau_fit_fric + armature_true[None, :] * qdd_fit + motor_tare_true[None, :]
+        + rng.normal(0.0, noise_mot, tau_fit_rb.shape)
+    )
+
+    tau_val_rb = np.array([arm_true.rnea(q_val[k], qd_val[k], qdd_val[k], pi_true) for k in range(len(q_val))])
+    tau_val_fric = asymmetric_stribeck_friction(
+        qd_val, fc_pos, fs_pos, vs_pos, fv_pos, fc_neg, fs_neg, vs_neg, fv_neg
+    )
+    tau_val_mot_true = tau_val_rb + tau_val_fric + armature_true[None, :] * qdd_val + motor_tare_true[None, :]
+
+    # ---- Run Dual-Chain B1 Identification ----
+    # Stage 3A: Unbiased sensor-space static calibration + base tilt
+    st3a = fit_stage3a_unbiased_sensor_space(arm_nom, static_poses, tau_stat_jts, pi_cad, estimate_tilt=True)
+    arm_hat = Generic7DofArm(
+        link_offsets=arm_nom.link_offsets.copy(),
+        joint_axes=arm_nom.joint_axes.copy(),
+        ee_offset=arm_nom.ee_offset.copy(),
+        gravity=st3a.gravity_hat,
+    )
+    tau_str_jts_cal = (tau_str_jts - st3a.o_hat[None, :]) / st3a.s_hat[None, :]
+    tau_fit_jts_cal = (tau_fit_jts - st3a.o_hat[None, :]) / st3a.s_hat[None, :]
+
+    # Stage 3B: Loewner-bounded SDP (or pure-NumPy Cholesky-SPD fallback) on A-chain rigid body
+    Y_stat = stack_regressors(arm_hat, static_poses, np.zeros_like(static_poses), np.zeros_like(static_poses))
+    Y_fit = stack_regressors(arm_hat, q_fit, qd_fit, qdd_fit)
+    Y_val = stack_regressors(arm_hat, q_val, qd_val, qdd_val)
+    pi_3b, backend = fit_stage3b_loewner_sdp_or_spd(
+        Y_stat, st3a.tau_static_cal.reshape(-1), Y_fit, tau_fit_jts_cal.reshape(-1), st3a.pi_stage3a, use_sdp=use_sdp
+    )
+
+    # B-chain: Decoupled asymmetric Stribeck + reflected rotor inertia on tau_motor - tau_jts_cal
+    tau_trans_str = tau_str_mot - tau_str_jts_cal
+    tau_trans_fit = tau_fit_mot - tau_fit_jts_cal
+    bchain = fit_bchain_asymmetric_stribeck_and_armature(
+        qd_str, tau_trans_str, qd_fit, qdd_fit, tau_trans_fit
+    )
+
+    # Held-out validation
+    tau_val_rb_hat = (Y_val @ pi_3b).reshape(-1, 7)
+    tau_val_fric_hat = asymmetric_stribeck_friction(
+        qd_val,
+        bchain.fc_pos,
+        bchain.fs_pos,
+        bchain.vs_pos,
+        bchain.fv_pos,
+        bchain.fc_neg,
+        bchain.fs_neg,
+        bchain.vs_neg,
+        bchain.fv_neg,
+    )
+    tau_val_mot_hat = tau_val_rb_hat + tau_val_fric_hat + bchain.armature[None, :] * qdd_val + bchain.motor_tare[None, :]
+
+    q_rand = rng.uniform(-1.5, 1.5, size=(100, 7))
+    lam_min = min_mass_matrix_eigenvalue(arm_hat, pi_3b, q_rand)
+
+    return {
+        "stage3b_backend": backend,
+        "tilt_err_deg": [
+            round(float(np.rad2deg(abs(st3a.tilt_rx_rad - rx_true))), 4),
+            round(float(np.rad2deg(abs(st3a.tilt_ry_rad - ry_true))), 4),
+        ],
+        "stage3a_sensor_rms_mean_nm": round(float(np.mean(st3a.rms_sensor_space_nm)), 4),
+        "val_achain_rb_rms_mean_nm": round(float(np.mean(np.sqrt(np.mean((tau_val_rb_hat - tau_val_rb) ** 2, axis=0)))), 4),
+        "val_bchain_motor_rms_mean_nm": round(
+            float(np.mean(np.sqrt(np.mean((tau_val_mot_hat - tau_val_mot_true) ** 2, axis=0)))), 4
+        ),
+        "armature_mae_kgm2": round(float(np.mean(np.abs(bchain.armature - armature_true))), 5),
+        "min_eig_M_stage3b": round(lam_min, 6),
+        "M_is_spd": bool(lam_min > 0.0),
+    }
+
+
 def main() -> None:
     traj_dir = Path(__file__).resolve().parent.parent / "trajectories" / "generated_200Hz"
-    summary = run_benchmark(traj_dir)
+    summary = {
+        "legacy_3stage_benchmark": run_benchmark(traj_dir),
+        "dual_chain_b1_benchmark": run_dual_chain_benchmark(traj_dir),
+    }
     print(json.dumps(summary, indent=2))
 
 

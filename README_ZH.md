@@ -15,8 +15,8 @@
 | 模块 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | **技术文章初稿** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | 完整工程文章：从三段式辨识激励设计、JTS/电流静态标定取舍、伪惯量 Cholesky 正定约束辨识，到动态一致零空间笛卡尔阻抗与双臂协同导纳（含完整学术文献索引 `[1]–[12]`） |
-| **三段式激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器及预生成文件：`static_grid_200Hz.csv`（32 点五次静态重力网格）、`stribeck_200Hz.csv`（逐轴三档速 Stribeck 扫速）、`fourier_ident_200Hz.csv`（5 谐波动态傅里叶，`2.5–3.5 rad/s²`） |
-| **动力学辨识求解器** | [identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy Featherstone RNEA/CRBA 动力学引擎 + 精确 7×70 惯性回归矩阵 + 三阶段求解器：JTS `(s, o)` 与静态重力标定 → 1D 网格精确 NNLS Stribeck 摩擦拟合 → 解析梯度 L-BFGS 4×4 伪惯量 Cholesky 正定优化（`J_i = L_i L_i^T > 0`） |
+| **三段式与基参数优化激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器：32 点五次静态重力网格、逐轴三档速 Stribeck 扫速、5 谐波动态傅里叶，以及支持**基参数 QR/SVD 条件数优化**（`--optimize-base`）、起止零速零加速度边界投影（`Σ k·A_k = 0, Σ k²·B_k = 0`）与跨速度（`100%/50%`）解耦验证轨迹 |
+| **双链物理一致辨识与信号预处理** | [identification/signal_preprocessing.py](identification/signal_preprocessing.py)<br>[identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy 零相位 Butterworth 滤波 + 四阶中心差分 + 多周期同步平均 + 静止窗 Tare 提取；Featherstone RNEA/CRBA 与重力基分解；**A 链/B 链解耦辨识**：Stage 3A 无偏传感器空间 `(s, o)` + 质量锚定有界 CoM + 2-DOF 基座倾角 → Stage 3B 平行轴先验修正 + **质心 4×4 伪惯量 Loewner 盒约束 SDP**（内置纯 NumPy Cholesky-SPD 回退）→ B 链非对称 Stribeck + 折算转子惯量 `armature` |
 | **笛卡尔阻抗与双臂协同导纳** | [cartesian_impedance/cpp/](cartesian_impedance/cpp/)<br>[cartesian_impedance/python/](cartesian_impedance/python/) | 零堆内存 1 kHz 级 **C++17 (Eigen3)** 核心实现 + 同步 **Python/NumPy** 参考实现：Khatib 动态一致零空间投影、速度前馈阻尼、载荷重力与 3D 腕部力臂前馈、基于外力矩的碰撞软化（`alpha_coll`）、共享虚拟负载 3D 双臂协同导纳 |
 
 ---
@@ -46,6 +46,7 @@ flowchart TD
 | 仅 CAD 先验（未辨识） | `1.4036` | `+0.002803` | 是（力矩误差大） |
 | 传统无约束最小二乘（OLS） | `0.0542` | **`-0.010544`** | **否（CRBA 失效）** |
 | **三段式 + 伪惯量 Cholesky 正定约束** | **`0.0512`** | **`+0.001570`** | **是（100% 物理正定）** |
+| **双链 B1（Stage 3A 倾角/CoM + Stage 3B Loewner SDP + B 链非对称 Stribeck/转子惯量）** | **`0.0752`（电机）/ `0.1123`（A 链）** | **`+0.001606`** | **是（倾角误差 `< 0.04°`）** |
 
 ---
 
@@ -56,7 +57,8 @@ flowchart TD
 ```bash
 python3 trajectories/generate_7dof_excitation.py \
   --config trajectories/config_generic_7dof.json \
-  --out-dir trajectories/generated_200Hz
+  --out-dir trajectories/generated_200Hz \
+  --optimize-base
 ```
 
 ### 2. 运行端到端合成动力学辨识对比

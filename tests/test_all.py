@@ -10,6 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "identification"))
+sys.path.insert(0, str(ROOT / "trajectories"))
 sys.path.insert(0, str(ROOT / "cartesian_impedance" / "python"))
 
 from dynamics_model import (
@@ -18,7 +19,14 @@ from dynamics_model import (
     params_to_cholesky_theta,
 )
 from identify_7dof import _cholesky_theta_val_and_pullback
-from demo_synthetic_identification import run_benchmark
+from demo_synthetic_identification import run_benchmark, run_dual_chain_benchmark
+from generate_7dof_excitation import optimize_base_parameter_fourier
+from signal_preprocessing import (
+    central_diff_4th_order,
+    extract_stationary_tare,
+    synchronous_period_average,
+    zero_phase_lowpass_butter,
+)
 from cartesian_impedance import (
     CartesianImpedanceController,
     DualArmCooperativeAdmittance,
@@ -110,13 +118,89 @@ def test_python_impedance_and_cooperative_admittance() -> None:
     assert abs(dp[0] - (50.0 - 6.0) / 550.0) < 1e-3
 
 
+def test_signal_preprocessing_and_4th_order_diff() -> None:
+    fs = 200.0
+    dt = 1.0 / fs
+    t = np.arange(0, 800) * dt
+    w = 2.0 * np.pi * 0.5  # 0.5 Hz clean sine
+    q_clean = np.sin(w * t)[:, None]
+    qd_true = (w * np.cos(w * t))[:, None]
+    qdd_true = (-(w * w) * np.sin(w * t))[:, None]
+
+    # 4th-order central diff on clean sine must be ultra-accurate in interior
+    qd_hat, qdd_hat = central_diff_4th_order(q_clean, dt)
+    assert np.max(np.abs(qd_hat[5:-5] - qd_true[5:-5])) < 1e-5
+    assert np.max(np.abs(qdd_hat[5:-5] - qdd_true[5:-5])) < 1e-4
+
+    # Zero-phase Butterworth removes high-frequency noise with near-zero phase shift
+    rng = np.random.default_rng(7)
+    q_noisy = q_clean + rng.normal(0.0, 0.02, size=q_clean.shape)
+    q_filt = zero_phase_lowpass_butter(q_noisy, fs=fs, cutoff_hz=6.0, order=4)
+    assert np.std(q_filt[20:-20] - q_clean[20:-20]) < 0.008
+
+    # Multi-period synchronous averaging reduces noise variance
+    period_n = 400
+    sig = np.tile(np.sin(2.0 * np.pi * np.arange(period_n) / period_n)[:, None], (4, 1))
+    sig_noisy = sig + rng.normal(0.0, 0.1, size=sig.shape)
+    avg, n_used = synchronous_period_average(sig_noisy, period_n, drop_first=True)
+    assert n_used == 3
+    assert np.std(avg - sig[:period_n]) < 0.075
+
+    # Stationary tare extraction
+    qd_zero = np.zeros((50, 7))
+    tau_m = np.tile(np.array([1.0, -2.0, 0.5, 0.0, 0.2, -0.1, 0.3]), (50, 1))
+    tare, cnt = extract_stationary_tare(qd_zero, tau_m + 0.4, tau_m)
+    assert cnt == 50 and np.max(np.abs(tare - 0.4)) < 1e-9
+
+
+def test_dual_chain_stage3a_stage3b_and_bchain() -> None:
+    res = run_dual_chain_benchmark(ROOT / "trajectories" / "generated_200Hz", use_sdp=True)
+    assert res["M_is_spd"] is True, f"Stage 3B M(q) not SPD: {res['min_eig_M_stage3b']}"
+    assert max(res["tilt_err_deg"]) < 0.25, f"Base tilt error too large: {res['tilt_err_deg']}"
+    assert res["val_achain_rb_rms_mean_nm"] < 0.15, f"A-chain val RMS too high: {res['val_achain_rb_rms_mean_nm']}"
+    assert res["val_bchain_motor_rms_mean_nm"] < 0.30, f"B-chain val RMS too high: {res['val_bchain_motor_rms_mean_nm']}"
+    assert res["armature_mae_kgm2"] < 0.025, f"Armature MAE too high: {res['armature_mae_kgm2']}"
+
+
+def test_base_parameter_fourier_optimizer() -> None:
+    arm = Generic7DofArm.default_srs()
+    cfg = json.loads((ROOT / "trajectories" / "config_generic_7dof.json").read_text())
+    margin = float(cfg["safety_margin_rad"])
+    safe_lo = np.asarray(cfg["soft_limits_lo_rad"], dtype=np.float64) + margin
+    safe_hi = np.asarray(cfg["soft_limits_hi_rad"], dtype=np.float64) - margin
+    vmax = np.full(7, 1.2, dtype=np.float64)
+    amax = np.full(7, 3.0, dtype=np.float64)
+
+    traj, meta = optimize_base_parameter_fourier(
+        arm, safe_lo, safe_hi, vmax, amax, period_s=12.0, harmonics=5, n_eval=40, n_candidates=12, seed=123
+    )
+    _, q, qd, qdd = traj.sample(240, 1.0)
+    # Exact zero-velocity and zero-acceleration boundary conditions at t=0
+    assert np.max(np.abs(qd[0])) < 1e-10, f"Boundary qd(0) != 0: {qd[0]}"
+    assert np.max(np.abs(qdd[0])) < 1e-10, f"Boundary qdd(0) != 0: {qdd[0]}"
+    # Strictly inside safe limits
+    assert np.all(q >= safe_lo - 1e-6) and np.all(q <= safe_hi + 1e-6)
+    assert np.all(np.abs(qd) <= vmax + 1e-6) and np.all(np.abs(qdd) <= amax + 1e-6)
+    assert meta["cond_optimized"] <= meta["cond_baseline"] + 1e-6
+
+    # Multi-speed scaling halves peak velocity and quarters peak acceleration
+    half = traj.scale_speed(0.5)
+    _, q_h, qd_h, qdd_h = half.sample(240, 1.0)
+    assert np.max(np.abs(q_h - q)) < 1e-10
+    assert np.max(np.abs(qd_h - 0.5 * qd)) < 1e-10
+    assert np.max(np.abs(qdd_h - 0.25 * qdd)) < 1e-10
+
+
 def main() -> None:
     test_rnea_regressor_and_crba_exactness()
     test_cholesky_analytical_gradient()
     test_trajectories_audit()
     test_synthetic_identification_pipeline()
     test_python_impedance_and_cooperative_admittance()
-    print("ALL PYTHON REPOSITORY TESTS PASSED (5/5)")
+    test_signal_preprocessing_and_4th_order_diff()
+    test_dual_chain_stage3a_stage3b_and_bchain()
+    test_base_parameter_fourier_optimizer()
+    print("ALL PYTHON REPOSITORY TESTS PASSED (8/8)")
 
 
 if __name__ == "__main__":
