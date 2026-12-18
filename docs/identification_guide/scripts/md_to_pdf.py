@@ -56,10 +56,13 @@ BORDER = colors.HexColor("#CBD5E1")
 CODE_BG = colors.HexColor("#EEF2F6")
 
 
-def register_fonts() -> tuple[str, str, str, str]:
-    """Register CJK TrueType font + DejaVuSans Latin/Math + DejaVuSansMono."""
+def register_fonts() -> tuple[str, str, str, str, str]:
+    """Register Microsoft YaHei (or Linux YaHei-style CJK fallback) + Times New Roman (or Liberation Serif)."""
     cjk_font = "Helvetica"
     for path in (
+        "/usr/share/fonts/truetype/microsoft/msyh.ttc",
+        "/usr/share/fonts/truetype/microsoft/msyh.ttf",
+        "C:/Windows/Fonts/msyh.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
         "/usr/share/fonts/truetype/arphic/uming.ttc",
     ):
@@ -68,23 +71,40 @@ def register_fonts() -> tuple[str, str, str, str]:
             cjk_font = "CJKMain"
             break
 
-    latin_font = "Helvetica"
-    latin_bold = "Helvetica-Bold"
+    latin_font = "Times-Roman"
+    latin_bold = "Times-Bold"
+    for reg_path, bold_path in (
+        ("/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf", "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Bold.ttf"),
+        ("C:/Windows/Fonts/times.ttf", "C:/Windows/Fonts/timesbd.ttf"),
+        ("/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf"),
+        ("/usr/share/fonts/truetype/freefont/FreeSerif.ttf", "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf"),
+    ):
+        if Path(reg_path).exists():
+            pdfmetrics.registerFont(TTFont("LatinMain", reg_path))
+            latin_font = "LatinMain"
+            if Path(bold_path).exists():
+                pdfmetrics.registerFont(TTFont("LatinBold", bold_path))
+                latin_bold = "LatinBold"
+            else:
+                latin_bold = latin_font
+            break
+
+    math_sym_font = latin_font
     if Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").exists():
-        pdfmetrics.registerFont(TTFont("LatinMain", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
-        latin_font = "LatinMain"
-    if Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf").exists():
-        pdfmetrics.registerFont(TTFont("LatinBold", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
-        latin_bold = "LatinBold"
-    if Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf").exists():
-        pdfmetrics.registerFont(TTFont("LatinItalic", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"))
+        pdfmetrics.registerFont(TTFont("MathSymMain", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+        math_sym_font = "MathSymMain"
 
     mono_font = "Courier"
     if Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf").exists():
         pdfmetrics.registerFont(TTFont("MonoMain", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"))
         mono_font = "MonoMain"
 
-    return cjk_font, latin_font, latin_bold, mono_font
+    # Use Times-compatible STIX math font for Matplotlib display equations
+    plt.rcParams["mathtext.fontset"] = "stix"
+    plt.rcParams["font.family"] = "serif"
+    plt.rcParams["font.serif"] = ["Times New Roman", "Liberation Serif", "DejaVu Serif"]
+
+    return cjk_font, latin_font, latin_bold, math_sym_font, mono_font
 
 
 def _is_cjk_char(ch: str) -> bool:
@@ -94,6 +114,7 @@ def _is_cjk_char(ch: str) -> bool:
         or (0x3400 <= code <= 0x4DBF)
         or (0x3000 <= code <= 0x303F)
         or (0xFF00 <= code <= 0xFFEF)
+        or (0x2460 <= code <= 0x2473)
         or code in (0x2014, 0x2026)
     )
 
@@ -158,8 +179,8 @@ def _inline_math_to_rl(expr: str) -> str:
         (r"\le", "≤"),
         (r"\ge", "≥"),
         (r"\preceq", "⪯"),
-        (r"\succ", "≻"),
         (r"\succeq", "⪰"),
+        (r"\succ", "≻"),
         (r"\in", "∈"),
         (r"\sim", "~"),
         (r"\circ", "°"),
@@ -194,7 +215,27 @@ def _inline_math_to_rl(expr: str) -> str:
     return s
 
 
-def md_inline_to_rl(text: str, mono_font: str, latin_font: str = "LatinMain", latin_bold: str = "LatinBold") -> str:
+_MATH_FALLBACK_CHARS = set("⪯≻⪰∈ℝ①②③→")
+
+
+def _wrap_math_fallback_chars(xml_text: str, math_sym_font: str) -> str:
+    """Wrap rare Unicode math operators not in LiberationSerif/Times with math_sym_font."""
+    out: list[str] = []
+    for ch in xml_text:
+        if ch in _MATH_FALLBACK_CHARS:
+            out.append(f'<font name="{math_sym_font}">{ch}</font>')
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def md_inline_to_rl(
+    text: str,
+    mono_font: str,
+    latin_font: str = "LatinMain",
+    latin_bold: str = "LatinBold",
+    math_sym_font: str = "MathSymMain",
+) -> str:
     """Convert inline Markdown (bold, italic, math, code) to ReportLab Paragraph XML."""
 
     def render_atoms(s: str, is_bold: bool) -> str:
@@ -219,7 +260,8 @@ def md_inline_to_rl(text: str, mono_font: str, latin_font: str = "LatinMain", la
             if kind == "code":
                 out.append(f'<font name="{mono_font}" size="8.4" color="#0F172A">{_xml_escape(val)}</font>')
             elif kind == "math":
-                out.append(f'<font name="{l_font}">{_inline_math_to_rl(val)}</font>')
+                math_xml = _wrap_math_fallback_chars(_inline_math_to_rl(val), math_sym_font)
+                out.append(f'<font name="{l_font}">{math_xml}</font>')
             else:
                 # Handle *italic* within plain text
                 it_parts = re.split(r"(\*[^*]+\*)", val)
@@ -343,7 +385,7 @@ class PaperCanvas(canvas.Canvas):
 
 
 def build_pdf(md_path: Path, pdf_path: Path) -> None:
-    cjk_font, latin_font, latin_bold, mono_font = register_fonts()
+    cjk_font, latin_font, latin_bold, math_sym_font, mono_font = register_fonts()
     base_dir = md_path.parent
     lines = md_path.read_text(encoding="utf-8").splitlines()
 

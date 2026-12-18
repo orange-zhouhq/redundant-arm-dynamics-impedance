@@ -52,6 +52,9 @@ from signal_preprocessing import central_diff_4th_order, zero_phase_lowpass_butt
 
 plt.rcParams.update(
     {
+        "font.family": "serif",
+        "font.serif": ["Times New Roman", "Liberation Serif", "DejaVu Serif"],
+        "mathtext.fontset": "stix",
         "font.size": 9.5,
         "axes.titlesize": 10.5,
         "axes.labelsize": 9.5,

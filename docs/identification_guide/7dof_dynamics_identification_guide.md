@@ -1,6 +1,6 @@
 # 面向力矩控制 7 自由度冗余机械臂的双链物理一致动力学辨识：从激励轨迹设计、数据采集到物理正定求解与验证
 
-**版本**：v2.0（开源脱敏参考版）  
+**版本**：v2.0  
 **适用对象**：配备关节力矩传感器（JTS）与电机电流双通道的通用 7 自由度串联冗余机械臂（S-R-S 构型）  
 **代码仓库**：`redundant-arm-dynamics-impedance`（纯 NumPy / C++17 开源参考实现）
 
@@ -175,7 +175,7 @@ $$\text{s.t.} \qquad 0.45\,\Sigma_{C,\text{prior},i} \preceq \Sigma_{C,i} \prece
 
 ## 6. 开源合成基准实验与结果分析
 
-为保证 100% 可复现性与开源脱敏合规，所有验证均基于本仓库通用 7-DOF S-R-S 模型执行（可通过 `python3 identification/demo_synthetic_identification.py` 与 `python3 tests/test_all.py` 一键复现）。合成基准在 CAD 先验基础上注入了质量/质心偏差、$\sim 1^\circ$ 的 2-DOF 基座安装倾角（$r_x = 1.03^\circ, r_y = -0.80^\circ$）、JTS 刻度/零偏失准（$\pm 5\%$ 增益、最大 $1.40\;\text{N}\cdot\text{m}$ 零偏）、18% 正反向非对称 Stribeck 摩擦、折算转子惯量及传感器高斯白噪声。
+为保证实验的完全可复现性，所有验证均基于本仓库通用 7-DOF S-R-S 模型执行（可通过 `python3 identification/demo_synthetic_identification.py` 与 `python3 tests/test_all.py` 一键复现）。合成基准在 CAD 先验基础上注入了质量/质心偏差、$\sim 1^\circ$ 的 2-DOF 基座安装倾角（$r_x = 1.03^\circ, r_y = -0.80^\circ$）、JTS 刻度/零偏失准（$\pm 5\%$ 增益、最大 $1.40\;\text{N}\cdot\text{m}$ 零偏）、18% 正反向非对称 Stribeck 摩擦、折算转子惯量及传感器高斯白噪声。
 
 ### 6.1 静态重力与基座倾角标定结果（Stage 3A）
 
