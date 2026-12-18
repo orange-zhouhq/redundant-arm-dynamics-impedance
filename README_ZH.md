@@ -4,7 +4,7 @@
 
 [English](README.md) | **简体中文**
 
-面向**通用 7 轴冗余机械臂**的开源算法仓库与工程指南，系统涵盖：**三段式与基参数条件数优化 200 Hz 激励轨迹设计**、**A/B 双链解耦物理正定（`M(q) > 0`）动力学辨识与信号预处理**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现，并附论文式全流程指导文档与排版 PDF）。
+面向**通用 7 轴冗余机械臂**的开源算法仓库与工程指南，系统涵盖：**三段式与基参数条件数优化 200 Hz 激励轨迹设计**、**A/B 双链解耦物理正定（`M(q) > 0`）动力学辨识与信号预处理**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现）。
 
 > **真机适配说明**：适配具体 7 轴机型时，只需替换 `trajectories/config_generic_7dof.json` 中的关节软限位与运动学配置，并按需传入自定义碰撞校验回调即可直接生成上机激励轨迹。
 
@@ -14,7 +14,6 @@
 
 | 模块 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| **全过程辨识论文式指南（MD + PDF）** | [docs/identification_guide/7dof_dynamics_identification_guide.md](docs/identification_guide/7dof_dynamics_identification_guide.md)<br>[docs/identification_guide/7dof_dynamics_identification_guide.pdf](docs/identification_guide/7dof_dynamics_identification_guide.pdf)<br>[docs/README.md](docs/README.md) | 论文级全流程中文指导文档与 9 页 A4 排版 PDF（附可复现 300 DPI 实验图与一键生成脚本），系统覆盖双链动力学建模、基参数激励设计、数据采集与信号预处理、Stage 3A/3B 与 B 链辨识算法、基准对比结果及真机排查清单 |
 | **技术文章初稿** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | 完整工程文章：从三段式辨识激励设计、JTS/电流静态标定取舍、伪惯量 Cholesky 正定约束辨识，到动态一致零空间笛卡尔阻抗与双臂协同导纳（含完整学术文献索引 `[1]–[12]`） |
 | **三段式与基参数优化激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器：32 点五次静态重力网格、逐轴三档速 Stribeck 扫速、5 谐波动态傅里叶，以及支持**基参数 QR/SVD 条件数优化**（`--optimize-base`）、起止零速零加速度边界投影（`Σ k·A_k = 0, Σ k²·B_k = 0`）与跨速度（`100%/50%`）解耦验证轨迹 |
 | **双链物理一致辨识与信号预处理** | [identification/signal_preprocessing.py](identification/signal_preprocessing.py)<br>[identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy 零相位 Butterworth 滤波 + 四阶中心差分 + 多周期同步平均 + 静止窗 Tare 提取；Featherstone RNEA/CRBA 与重力基分解；**A 链/B 链解耦辨识**：Stage 3A 无偏传感器空间 `(s, o)` + 质量锚定有界 CoM + 2-DOF 基座倾角 → Stage 3B 平行轴先验修正 + **质心 4×4 伪惯量 Loewner 盒约束 SDP**（内置纯 NumPy Cholesky-SPD 回退）→ B 链非对称 Stribeck + 折算转子惯量 `armature` |
@@ -83,15 +82,6 @@ ctest --test-dir cartesian_impedance/cpp/build --output-on-failure
 
 ```bash
 python3 tests/test_all.py
-```
-
-### 5. 一键复现论文式指导文档图表与 PDF
-
-```bash
-python3 docs/identification_guide/scripts/generate_guide_figures.py
-python3 docs/identification_guide/scripts/md_to_pdf.py \
-  --input docs/identification_guide/7dof_dynamics_identification_guide.md \
-  --output docs/identification_guide/7dof_dynamics_identification_guide.pdf
 ```
 
 ---
