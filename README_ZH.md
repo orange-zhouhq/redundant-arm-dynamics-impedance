@@ -4,9 +4,9 @@
 
 [English](README.md) | **简体中文**
 
-面向**通用 7 轴冗余机械臂**的开源算法仓库与工程技术文章，系统涵盖：**三段式 200 Hz 激励轨迹设计**、**物理正定约束（`M(q) > 0`）动力学联合辨识**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现）。
+面向**通用 7 轴冗余机械臂**的开源算法仓库与工程指南，系统涵盖：**三段式与基参数条件数优化 200 Hz 激励轨迹设计**、**A/B 双链解耦物理正定（`M(q) > 0`）动力学辨识与信号预处理**、**动态一致零空间笛卡尔阻抗控制**以及**双臂协同导纳**（提供零堆内存 C++17 与纯 NumPy 参考实现，并附论文式全流程指导文档与排版 PDF）。
 
-> **开源脱敏声明**：本仓库仅包含通用机器人动力学与控制算法、合成模型验证及通用 7 轴示例激励轨迹，**不包含任何特定商业机器人本体的 URDF、CAD 网格、私有软限位、实机标定参数或专有中间件接口**。适配具体机型时，只需替换 `trajectories/config_generic_7dof.json` 中的关节软限位并注入自定义碰撞校验回调即可。
+> **真机适配说明**：适配具体 7 轴机型时，只需替换 `trajectories/config_generic_7dof.json` 中的关节软限位与运动学配置，并按需传入自定义碰撞校验回调即可直接生成上机激励轨迹。
 
 ---
 
@@ -14,7 +14,7 @@
 
 | 模块 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| **全过程辨识论文式指南（MD + PDF）** | [docs/identification_guide/7dof_dynamics_identification_guide.md](docs/identification_guide/7dof_dynamics_identification_guide.md)<br>[docs/identification_guide/7dof_dynamics_identification_guide.pdf](docs/identification_guide/7dof_dynamics_identification_guide.pdf)<br>[docs/README.md](docs/README.md) | 论文级全流程中文指导文档与 10 页 A4 排版 PDF（附可复现 300 DPI 实验图与一键生成脚本），系统覆盖双链动力学建模、基参数激励设计、数据采集与信号预处理、Stage 3A/3B 与 B 链辨识算法、基准对比结果及真机排查清单 |
+| **全过程辨识论文式指南（MD + PDF）** | [docs/identification_guide/7dof_dynamics_identification_guide.md](docs/identification_guide/7dof_dynamics_identification_guide.md)<br>[docs/identification_guide/7dof_dynamics_identification_guide.pdf](docs/identification_guide/7dof_dynamics_identification_guide.pdf)<br>[docs/README.md](docs/README.md) | 论文级全流程中文指导文档与 9 页 A4 排版 PDF（附可复现 300 DPI 实验图与一键生成脚本），系统覆盖双链动力学建模、基参数激励设计、数据采集与信号预处理、Stage 3A/3B 与 B 链辨识算法、基准对比结果及真机排查清单 |
 | **技术文章初稿** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | 完整工程文章：从三段式辨识激励设计、JTS/电流静态标定取舍、伪惯量 Cholesky 正定约束辨识，到动态一致零空间笛卡尔阻抗与双臂协同导纳（含完整学术文献索引 `[1]–[12]`） |
 | **三段式与基参数优化激励轨迹** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | 通用 7 轴 200 Hz 激励轨迹生成器：32 点五次静态重力网格、逐轴三档速 Stribeck 扫速、5 谐波动态傅里叶，以及支持**基参数 QR/SVD 条件数优化**（`--optimize-base`）、起止零速零加速度边界投影（`Σ k·A_k = 0, Σ k²·B_k = 0`）与跨速度（`100%/50%`）解耦验证轨迹 |
 | **双链物理一致辨识与信号预处理** | [identification/signal_preprocessing.py](identification/signal_preprocessing.py)<br>[identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | 纯 NumPy 零相位 Butterworth 滤波 + 四阶中心差分 + 多周期同步平均 + 静止窗 Tare 提取；Featherstone RNEA/CRBA 与重力基分解；**A 链/B 链解耦辨识**：Stage 3A 无偏传感器空间 `(s, o)` + 质量锚定有界 CoM + 2-DOF 基座倾角 → Stage 3B 平行轴先验修正 + **质心 4×4 伪惯量 Loewner 盒约束 SDP**（内置纯 NumPy Cholesky-SPD 回退）→ B 链非对称 Stribeck + 折算转子惯量 `armature` |
@@ -26,7 +26,8 @@
 
 ```mermaid
 flowchart TD
-    A["三段式激励轨迹 (200 Hz)<br/>① 静态重力网格  ② Stribeck 扫速  ③ 5谐波傅里叶"] --> B["物理一致性动力学辨识<br/>重力 g(q) + JTS (s,o) + Stribeck 摩擦 + 正定惯量 M(q) > 0"]
+    A["三段式与基参数优化激励 (200 Hz)<br/>① 静态重力网格  ② Stribeck 扫速  ③ 基参数优化傅里叶 + 50% 跨速度"] --> P["相位一致信号预处理<br/>零相位 Butterworth + 四阶中心差分 + 多周期同步平均 + 静止窗 Tare"]
+    P --> B["A/B 双链物理一致辨识<br/>Stage 3A: 无偏 (s,o)/倾角/CoM  |  Stage 3B: Loewner SDP M(q)>0  |  B 链: 非对称 Stribeck + Armature"]
     B --> C["1 kHz 外力观测器<br/>tau_ext = (tau_JTS - o)/s - g(q)"]
     B --> D["动态一致零空间投影<br/>N_dyn^T = I - J^T (J M^-1 J^T)^-1 J M^-1"]
     C --> E["笛卡尔阻抗控制 (C++17 / Python)<br/>6D 刚度阻尼 + 速度前馈 + 碰撞软化 alpha_coll + 载荷力臂前馈"]
@@ -78,10 +79,19 @@ cmake --build cartesian_impedance/cpp/build
 ctest --test-dir cartesian_impedance/cpp/build --output-on-failure
 ```
 
-### 4. 运行全套 Python 自动化验证
+### 4. 运行全套 Python 自动化验证（8/8 项测试）
 
 ```bash
 python3 tests/test_all.py
+```
+
+### 5. 一键复现论文式指导文档图表与 PDF
+
+```bash
+python3 docs/identification_guide/scripts/generate_guide_figures.py
+python3 docs/identification_guide/scripts/md_to_pdf.py \
+  --input docs/identification_guide/7dof_dynamics_identification_guide.md \
+  --output docs/identification_guide/7dof_dynamics_identification_guide.pdf
 ```
 
 ---

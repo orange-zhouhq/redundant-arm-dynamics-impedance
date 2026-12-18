@@ -4,9 +4,9 @@
 
 **English** | [简体中文](README_ZH.md)
 
-An open-source, hardware-agnostic reference implementation and technical guide covering **3-stage dynamics identification** (guaranteeing physically consistent positive-definite mass matrix `M(q) > 0`), **200 Hz excitation trajectory generation**, and **dynamically consistent Cartesian impedance & dual-arm cooperative admittance control** for 7-DOF redundant manipulators (C++17 & Python).
+An open-source, hardware-agnostic reference implementation and technical guide covering **dual-chain physically consistent dynamics identification** (A-chain JTS rigid-body + B-chain motor transmission, guaranteeing `M(q) > 0`), **200 Hz base-parameter optimized excitation trajectory generation**, and **dynamically consistent Cartesian impedance & dual-arm cooperative admittance control** for 7-DOF redundant manipulators (C++17 & Python).
 
-> **Sanitization & Open-Source Notice**: This repository contains only generic robotics algorithms, synthetic benchmarks, and generic 7-DOF example trajectories. It contains **no** proprietary URDFs, CAD meshes, vendor-specific joint limits, real-robot calibration files, or private middleware interfaces. To adapt the trajectory generator to a specific robot, edit `trajectories/config_generic_7dof.json` and pass an optional geometric collision checker callback.
+> **Adapting to Your Robot**: Edit the joint limits and kinematic parameters in `trajectories/config_generic_7dof.json` and pass an optional geometric collision checker callback to generate hardware-ready trajectories for any 7-DOF serial arm.
 
 ---
 
@@ -14,7 +14,7 @@ An open-source, hardware-agnostic reference implementation and technical guide c
 
 | Module | Files | Description |
 | :--- | :--- | :--- |
-| **End-to-End Identification Paper & PDF** | [docs/identification_guide/7dof_dynamics_identification_guide.md](docs/identification_guide/7dof_dynamics_identification_guide.md)<br>[docs/identification_guide/7dof_dynamics_identification_guide.pdf](docs/identification_guide/7dof_dynamics_identification_guide.pdf)<br>[docs/README.md](docs/README.md) | Publication-style end-to-end Chinese guide & compiled 10-page A4 PDF (with reproducible 300 DPI figures & build scripts) covering dual-chain modeling, base-parameter Fourier excitation design, 200 Hz–1 kHz logging & preprocessing, Stage 3A/3B & B-chain algorithms, benchmark results, and deployment troubleshooting |
+| **End-to-End Identification Paper & PDF** | [docs/identification_guide/7dof_dynamics_identification_guide.md](docs/identification_guide/7dof_dynamics_identification_guide.md)<br>[docs/identification_guide/7dof_dynamics_identification_guide.pdf](docs/identification_guide/7dof_dynamics_identification_guide.pdf)<br>[docs/README.md](docs/README.md) | Publication-style end-to-end Chinese guide & compiled 9-page A4 PDF (with reproducible 300 DPI figures & build scripts) covering dual-chain modeling, base-parameter Fourier excitation design, 200 Hz–1 kHz logging & preprocessing, Stage 3A/3B & B-chain algorithms, benchmark results, and deployment troubleshooting |
 | **Technical Article Draft** | [docs/redundant_arm_id_and_impedance.md](docs/redundant_arm_id_and_impedance.md) | In-depth Chinese technical article covering 3-stage excitation design, JTS vs. motor-current static calibration, physically consistent `M(q) > 0` identification, dynamically consistent null-space Cartesian impedance, and dual-arm cooperative admittance (with full references `[1]–[12]`) |
 | **3-Stage & Base-Optimized Excitation** | [trajectories/generate_7dof_excitation.py](trajectories/generate_7dof_excitation.py)<br>[trajectories/generated_200Hz/](trajectories/generated_200Hz/) | Generic 7-DOF 200 Hz generator: 32-pose quintic static grid, 3-speed Stribeck sweeps, 5-harmonic Fourier excitation, plus **base-parameter QR/SVD condition-number optimization** (`--optimize-base`) with exact zero-vel/zero-acc boundary projection (`Σ k·A_k = 0, Σ k²·B_k = 0`) and multi-speed (`100%/50%`) cross-speed validation variants |
 | **Dual-Chain Identification & Preprocessing** | [identification/signal_preprocessing.py](identification/signal_preprocessing.py)<br>[identification/dynamics_model.py](identification/dynamics_model.py)<br>[identification/identify_7dof.py](identification/identify_7dof.py)<br>[identification/demo_synthetic_identification.py](identification/demo_synthetic_identification.py) | Pure-NumPy zero-phase Butterworth + 4th-order central diff + multi-period synchronous averaging + stationary tare; Featherstone RNEA/CRBA + exact gravity-basis decomposition; **A-chain/B-chain decoupled identification**: Stage 3A unbiased sensor-space `(s, o)` + mass-anchored bounded CoM + 2-DOF base tilt → Stage 3B Parallel-Axis-shifted **Loewner-bounded 4×4 pseudo-inertia SDP** (with pure-NumPy Cholesky-SPD fallback) → B-chain asymmetric Stribeck + reflected rotor inertia (`armature`) |
@@ -26,7 +26,8 @@ An open-source, hardware-agnostic reference implementation and technical guide c
 
 ```mermaid
 flowchart TD
-    A["3-Stage Excitation Trajectories (200 Hz)<br/>1) Static Gravity Grid  2) Stribeck Sweeps  3) 5-Harmonic Fourier"] --> B["Physically Consistent Identification<br/>Gravity g(q) + JTS (s,o) + Stribeck Friction + SPD Inertia M(q) > 0"]
+    A["3-Stage & Base-Optimized Excitation (200 Hz)<br/>1) Static Grid  2) Stribeck Sweeps  3) Base-Opt Fourier + 50% Cross-Speed"] --> P["Phase-Aligned Signal Preprocessing<br/>Zero-Phase Butterworth + 4th-Order Diff + Sync Averaging + Per-Run Tare"]
+    P --> B["Dual-Chain Physically Consistent Identification<br/>Stage 3A: Sensor-Space (s,o) + Tilt/CoM  |  Stage 3B: Loewner SDP M(q) > 0  |  B-Chain: Asym Stribeck + Armature"]
     B --> C["1 kHz External Torque Observer<br/>tau_ext = (tau_JTS - o)/s - g(q)"]
     B --> D["Dynamically Consistent Null-Space<br/>N_dyn^T = I - J^T (J M^-1 J^T)^-1 J M^-1"]
     C --> E["Cartesian Impedance (C++17 / Python)<br/>6D Stiffness/Damping + Vel FF + Collision Softening + Payload Moment FF"]
@@ -78,10 +79,19 @@ cmake --build cartesian_impedance/cpp/build
 ctest --test-dir cartesian_impedance/cpp/build --output-on-failure
 ```
 
-### 4. Run Full Python Verification Suite
+### 4. Run Full Python Verification Suite (8/8 Tests)
 
 ```bash
 python3 tests/test_all.py
+```
+
+### 5. Regenerate Paper-Style Identification Guide Figures & PDF
+
+```bash
+python3 docs/identification_guide/scripts/generate_guide_figures.py
+python3 docs/identification_guide/scripts/md_to_pdf.py \
+  --input docs/identification_guide/7dof_dynamics_identification_guide.md \
+  --output docs/identification_guide/7dof_dynamics_identification_guide.pdf
 ```
 
 ---
